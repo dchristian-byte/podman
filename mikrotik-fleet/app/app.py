@@ -104,6 +104,15 @@ def newer(a, b):
     return bool(a and b and a != b)
 
 
+TEMP_UNIT = env("TEMP_UNIT", "F").upper()  # F or C
+
+
+def fmt_sensor(value, units):
+    if units in ("°C", "C") and TEMP_UNIT == "F":
+        return f"{round(value * 9 / 5 + 32)}°F"
+    return f"{value:g}{units}"
+
+
 def fmt_uptime(sec):
     try:
         s = int(float(sec))
@@ -255,7 +264,7 @@ def build_row(h, items, problems, ov):
     disk = [float(i["lastvalue"]) for i in vals("vfs.fs.pused")]
     sensors = {}
     for it in vals("sensor."):
-        sensors[it["name"].split(": ", 1)[-1]] = f'{float(it["lastvalue"]):g}{it.get("units", "")}'
+        sensors[it["name"].split(": ", 1)[-1]] = fmt_sensor(float(it["lastvalue"]), it.get("units", ""))
 
     mem = val("vm.memory.util")
     ping = val("icmpping")

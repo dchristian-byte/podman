@@ -3,6 +3,9 @@
 Version numbers are in `VERSION`. Bump it in every change:
 third number for fixes, second for new features, first for big breaking changes.
 
+## 1.4.1
+- Temperatures shown in °F by default (`TEMP_UNIT=C` in `.env` switches back).
+
 ## 1.4.0
 - Every update and firmware upgrade (now or scheduled) first saves a backup on the router:
   a binary `.backup` and a readable `.rsc` export. If the backup fails, nothing is changed.
