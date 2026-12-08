@@ -3,6 +3,11 @@
 Version numbers are in `VERSION`. Bump it in every change:
 third number for fixes, second for new features, first for big breaking changes.
 
+## 1.5.0
+- Backup files now start with the router's name, e.g.
+  `820-Mikrotik_fleet-20261208-185500-pre-update.backup`, so a downloaded file shows where it
+  came from. Backups already on podman are renamed the same way the first time they are listed.
+
 ## 1.4.1
 - Temperatures shown in °F by default (`TEMP_UNIT=C` in `.env` switches back).
 

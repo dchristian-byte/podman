@@ -52,7 +52,8 @@ takes one on demand.
 
 The dashboard copies files named `fleet-*` off each router over SFTP into
 `/root/podman/mikrotik-fleet/backups/<device>/` on podman and deletes them from the router to
-save flash space. Backups made by scheduled jobs are collected within 5 minutes. Each row shows
+save flash space. On podman each file gets the router's name in front, for example
+`820-Mikrotik_fleet-20261208-185500-pre-update.backup`. Backups made by scheduled jobs are collected within 5 minutes. Each row shows
 the latest backup with download links, and **all N** lists every kept set. `BACKUP_KEEP` (default
 20) sets how many are kept per device. Set `BACKUP_PASSWORD` to encrypt the `.backup` files; you
 then need that password to restore.
