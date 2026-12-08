@@ -48,6 +48,12 @@
   .sev { display: inline-block; border-radius: 4px; padding: 0 .3rem; font-size: .74rem; margin: 1px 0; color: var(--s-fg); }
   .s0,.s1 { background: var(--s1); } .s2 { background: var(--s2); } .s3 { background: var(--s3); } .s4 { background: var(--s4); } .s5 { background: var(--s5); color: #fff; }
   td.actions { white-space: nowrap; }
+  dialog { background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 1rem 1.2rem; min-width: 20rem; }
+  dialog::backdrop { background: rgba(0,0,0,.45); }
+  dialog label { display: block; margin: .6rem 0 .2rem; font-size: .84rem; }
+  dialog input, dialog select { font: inherit; padding: .3rem; background: var(--bg); color: var(--fg); border: 1px solid var(--btn-border); border-radius: 4px; }
+  .job { display: inline-block; margin-top: .25rem; font-size: .76rem; background: var(--head); border-radius: 4px; padding: .1rem .35rem; }
+  .job button { padding: 0 .3rem; font-size: .72rem; margin-left: .25rem; }
   footer { margin-top: 1rem; color: var(--muted); font-size: .76rem; }
   #banner { display: none; background: var(--banner-bg); color: var(--banner-fg); padding: .5rem .8rem; border-radius: 6px; margin-bottom: 1rem; }
 </style>
@@ -84,6 +90,7 @@
   <button class="warn" onclick="bulk('update')">Update selected</button>
   <button class="warn" onclick="bulk('firmware')">Upgrade firmware selected</button>
   <button class="danger" onclick="bulk('reboot')">Reboot selected</button>
+  <button onclick="openSchedule(selected())">Schedule selected…</button>
   <span id="msg" class="muted"></span>
 </div>
 <table>
@@ -94,6 +101,26 @@
   </tr></thead>
   <tbody id="rows"></tbody>
 </table>
+<dialog id="sched">
+  <form method="dialog" onsubmit="return submitSchedule(event)">
+    <b>Schedule a job</b>
+    <div class="muted" id="sched-hosts"></div>
+    <label>Action
+      <select id="sched-action">
+        <option value="update">Update RouterOS (downloads, then reboots)</option>
+        <option value="firmware">Upgrade firmware + reboot</option>
+        <option value="reboot">Reboot only</option>
+      </select></label>
+    <label>Date <input type="date" id="sched-date" required></label>
+    <label>Time <input type="time" id="sched-time" value="02:00" required></label>
+    <div class="muted" style="margin-top:.5rem">Runs in each router's own clock and time zone.<br>
+      The job is stored on the router, so it runs even if the tunnel or this dashboard is down.</div>
+    <div style="margin-top:.8rem; display:flex; gap:.5rem; justify-content:flex-end">
+      <button type="button" onclick="document.getElementById('sched').close()">Cancel</button>
+      <button type="submit" class="warn">Schedule</button>
+    </div>
+  </form>
+</dialog>
 <footer>mikrotik-fleet v{{ version }} · commit {{ commit }} · started {{ started }}</footer>
 <script>
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -131,8 +158,48 @@ function row(r) {
       <button data-h="${h}" onclick="one(this.dataset.h,'update')" class="warn" ${dis || !r.update_available ? "disabled" : ""}>Update</button>
       <button data-h="${h}" onclick="one(this.dataset.h,'firmware')" class="warn" ${dis || !r.firmware_upgrade_available ? "disabled" : ""}>Firmware</button>
       <button data-h="${h}" onclick="one(this.dataset.h,'reboot')" class="danger" ${dis ? "disabled" : ""}>Reboot</button>
+      <button data-h="${h}" onclick="openSchedule([this.dataset.h])" ${dis ? "disabled" : ""}>Schedule…</button>
+      ${jobs(r)}
       ${r.last_action ? `<div class="muted">${esc(r.last_action)}</div>` : ""}
     </td></tr>`;
+}
+
+function jobs(r) {
+  const s = r.schedule;
+  if (!s) return "";
+  if (s.error) return `<div class="muted" title="${esc(s.error)}">schedule: router not reachable</div>`;
+  return s.jobs.map(j => `<div class="job">⏰ ${esc(j.action)} ${esc(j.date)} ${esc(j.time)}${s.tz ? " " + esc(s.tz) : ""}
+    <button data-h="${esc(r.host)}" data-id="${esc(j.id)}" onclick="cancelJob(this.dataset.h, this.dataset.id)">cancel</button></div>`).join("");
+}
+
+const selected = () => [...document.querySelectorAll(".sel:checked")].map(x => x.value);
+let schedHosts = [];
+function openSchedule(hosts) {
+  if (!hosts.length) { msg("Select at least one device."); return; }
+  schedHosts = hosts;
+  document.getElementById("sched-hosts").textContent = hosts.join(", ");
+  const d = document.getElementById("sched-date");
+  if (!d.value) { const t = new Date(Date.now() + 86400000); d.value = t.toISOString().slice(0, 10); }
+  document.getElementById("sched").showModal();
+}
+async function submitSchedule(ev) {
+  ev.preventDefault();
+  const body = {hosts: schedHosts, action: document.getElementById("sched-action").value,
+                date: document.getElementById("sched-date").value, time: document.getElementById("sched-time").value};
+  document.getElementById("sched").close();
+  msg("Scheduling…");
+  const r = await fetch("api/schedule", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const res = await r.json();
+  msg(res.error || Object.entries(res).map(([k, v]) => `${k}: ${v}`).join(" | "));
+  load();
+  return false;
+}
+async function cancelJob(host, id) {
+  if (!confirm(`Cancel this scheduled job on ${host}?`)) return;
+  const r = await fetch("api/schedule/cancel", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({host, id})});
+  const res = await r.json();
+  msg(res.error || Object.values(res)[0]);
+  load();
 }
 
 function tiles(rows) {
@@ -141,7 +208,8 @@ function tiles(rows) {
     + t(rows.filter(r => r.update_available).length, "RouterOS updates")
     + t(rows.filter(r => r.firmware_upgrade_available).length, "firmware upgrades")
     + t(rows.filter(r => r.ping === false || r.snmp === "down").length, "unreachable")
-    + t(rows.reduce((a, r) => a + (r.problems || []).length, 0), "open problems");
+    + t(rows.reduce((a, r) => a + (r.problems || []).length, 0), "open problems")
+    + t(rows.reduce((a, r) => a + ((r.schedule && r.schedule.jobs) || []).length, 0), "scheduled jobs");
 }
 
 function render(d) {
@@ -165,7 +233,7 @@ async function act(action, hosts) {
   load();
 }
 const one = (h, a) => act(a, [h]);
-const bulk = a => act(a, [...document.querySelectorAll(".sel:checked")].map(x => x.value));
+const bulk = a => act(a, selected());
 applyTheme(); load(); setInterval(load, 15000);
 </script>
 </body>

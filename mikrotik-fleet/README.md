@@ -43,6 +43,21 @@ Every action asks for confirmation first. Select several rows to act on all of t
   update once Zabbix shows the new version (firmware turns orange).
 - **Reboot**: `/system/reboot`.
 
+### Scheduling
+
+**Schedule…** on a row (or **Schedule selected…** in the toolbar) opens a dialog: pick Update,
+Firmware or Reboot, a date and a time. The dashboard writes a one-time entry named
+`fleet-update`, `fleet-firmware` or `fleet-reboot` into the router's own `/system scheduler`:
+
+- It runs in the **router's clock and time zone**, so check `/system clock` and NTP on each router.
+- It runs even if the tunnel or the dashboard is down at that time.
+- It removes itself before rebooting, so it runs once.
+- Scheduling the same action again on a router replaces the older job.
+- It runs with the `fleet` user's rights, so if a button works now, the scheduled job will too.
+
+Each row lists its scheduled jobs (read from the router every 5 minutes, and right after any
+change) with a **cancel** button. The dashboard only lists and cancels entries named `fleet-*`.
+
 Zabbix only shows the new versions after its next poll of the device, so the columns can lag a
 few minutes behind an action.
 

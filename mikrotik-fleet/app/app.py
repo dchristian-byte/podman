@@ -318,8 +318,9 @@ class RouterOS:
         self.auth = (ov.get("user", FLEET_USER), ov.get("password", FLEET_PASSWORD))
         self.verify = ov.get("verify_tls", VERIFY_TLS)
 
-    def post(self, path, timeout=ROUTER_TIMEOUT):
-        r = requests.post(self.base + path, auth=self.auth, verify=self.verify, json={}, timeout=timeout)
+    def req(self, method, path, body=None, timeout=ROUTER_TIMEOUT):
+        r = requests.request(method, self.base + path, auth=self.auth, verify=self.verify,
+                             json=body, timeout=timeout)
         if r.status_code >= 400:
             try:
                 d = r.json()
@@ -328,6 +329,18 @@ class RouterOS:
                 msg = r.text
             raise RuntimeError(f"HTTP {r.status_code}: {msg}".strip())
         return r.json() if r.content else None
+
+    def post(self, path, timeout=ROUTER_TIMEOUT):
+        return self.req("POST", path, {}, timeout)
+
+    def get(self, path):
+        return self.req("GET", path)
+
+    def put(self, path, body):
+        return self.req("PUT", path, body)
+
+    def delete(self, path):
+        return self.req("DELETE", path)
 
 
 def _fire(api, path, label):
@@ -357,6 +370,81 @@ def do_action(row, action):
     raise ValueError("unknown action")
 
 
+# ---------------------------------------------------------------- scheduling (on the router)
+# Each job is a one-time entry in the router's own /system scheduler, so it runs even if the
+# tunnel or this container is down at that time. The entry removes itself before it reboots.
+SCHED_PREFIX = "fleet-"
+SCHED_SCRIPTS = {
+    "update": ('/system scheduler remove [find name="{name}"]; '
+               '/system package update check-for-updates once; :delay 10s; '
+               '/system package update install'),
+    "firmware": ('/system scheduler remove [find name="{name}"]; '
+                 '/system routerboard upgrade; :delay 5s; /system reboot'),
+    "reboot": '/system scheduler remove [find name="{name}"]; /system reboot',
+}
+SCHED_REFRESH_SECONDS = int(env("SCHED_REFRESH_SECONDS", "300"))
+_sched = {}  # zabbix host name -> {"jobs": [...], "tz": str, "error": str|None, "checked": iso}
+
+
+def _router_for(row):
+    return RouterOS(row["address"], load_overrides().get(row["host"], {}))
+
+
+def read_schedule(row):
+    out = {"jobs": [], "tz": None, "error": None, "checked": _now()}
+    try:
+        api = _router_for(row)
+        for e in api.get("/system/scheduler") or []:
+            name = e.get("name", "")
+            if name.startswith(SCHED_PREFIX):
+                out["jobs"].append({
+                    "id": e.get(".id"), "action": name[len(SCHED_PREFIX):],
+                    "date": e.get("start-date"), "time": e.get("start-time"),
+                    "next_run": e.get("next-run"), "disabled": e.get("disabled") == "true",
+                })
+        clock = api.get("/system/clock") or {}
+        out["tz"] = clock.get("time-zone-name")
+    except Exception as e:
+        out["error"] = str(e)
+    _sched[row["host"]] = out
+    return out
+
+
+def refresh_schedules(rows=None):
+    if rows is None:
+        with _lock:
+            rows = [r for r in _rows if r["actions"]]
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        list(ex.map(read_schedule, rows))
+
+
+def _sched_background():
+    time.sleep(20)  # let the first Zabbix read finish
+    while True:
+        try:
+            refresh_schedules()
+        except Exception as e:
+            app.logger.error("schedule refresh failed: %s", e)
+        time.sleep(SCHED_REFRESH_SECONDS)
+
+
+def schedule_job(row, action, date, tm):
+    api = _router_for(row)
+    name = SCHED_PREFIX + action
+    for e in api.get("/system/scheduler") or []:  # one job per action: replace an older one
+        if e.get("name") == name:
+            api.delete(f"/system/scheduler/{e['.id']}")
+    api.put("/system/scheduler", {
+        "name": name,
+        "start-date": date,
+        "start-time": tm,
+        "interval": "0s",
+        "on-event": SCHED_SCRIPTS[action].format(name=name),
+        "comment": f"mikrotik-fleet {APP_VERSION}, set {_now()}",
+    })
+    return f"{action} scheduled for {date} {tm} (router time)"
+
+
 # ---------------------------------------------------------------- routes
 @app.get("/")
 @require_auth
@@ -369,7 +457,8 @@ def index():
 @require_auth
 def api_status():
     with _lock:
-        rows = [dict(r, last_action=_actions.get(r["host"])) for r in _rows]
+        rows = [dict(r, last_action=_actions.get(r["host"]), schedule=_sched.get(r["host"]))
+                for r in _rows]
         return jsonify(updated=_meta["updated"], error=_meta["error"], rows=rows,
                        version=APP_VERSION, commit=GIT_COMMIT)
 
@@ -409,6 +498,64 @@ def api_action(action):
     return jsonify(results)
 
 
+@app.post("/api/schedule")
+@require_auth
+def api_schedule():
+    d = request.get_json(silent=True) or {}
+    action, date, tm = d.get("action"), d.get("date", ""), d.get("time", "")
+    if action not in SCHED_SCRIPTS:
+        return jsonify(error="unknown action"), 400
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) or not re.fullmatch(r"\d{2}:\d{2}(:\d{2})?", tm):
+        return jsonify(error="date must be YYYY-MM-DD and time HH:MM"), 400
+    if len(tm) == 5:
+        tm += ":00"
+    with _lock:
+        rows = {r["host"]: r for r in _rows}
+
+    def run(n):
+        row = rows.get(n)
+        if not row or not row["actions"]:
+            return n, "error: actions not available for this device"
+        try:
+            msg = schedule_job(row, action, date, tm)
+        except Exception as e:
+            msg = f"error: {e}"
+        read_schedule(row)
+        return n, msg
+
+    results = {}
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        for n, msg in ex.map(run, d.get("hosts") or []):
+            results[n] = msg
+            _actions[n] = f"{_now()} {msg}"
+    return jsonify(results)
+
+
+@app.post("/api/schedule/cancel")
+@require_auth
+def api_schedule_cancel():
+    d = request.get_json(silent=True) or {}
+    with _lock:
+        row = next((r for r in _rows if r["host"] == d.get("host")), None)
+    if not row or not row["actions"]:
+        return jsonify(error="unknown device"), 404
+    job_id = str(d.get("id", ""))
+    if not re.fullmatch(r"\*[0-9A-Fa-f]+", job_id):
+        return jsonify(error="bad job id"), 400
+    try:
+        api = _router_for(row)
+        e = api.get(f"/system/scheduler/{job_id}")
+        if not (e or {}).get("name", "").startswith(SCHED_PREFIX):
+            return jsonify(error="not a mikrotik-fleet job"), 400
+        api.delete(f"/system/scheduler/{job_id}")
+        msg = f"cancelled scheduled {e['name'][len(SCHED_PREFIX):]}"
+    except Exception as ex:
+        msg = f"error: {ex}"
+    _actions[row["host"]] = f"{_now()} {msg}"
+    read_schedule(row)
+    return jsonify({row["host"]: msg})
+
+
 @app.get("/version")
 def version():
     return jsonify(version=APP_VERSION, commit=GIT_COMMIT, started=STARTED)
@@ -421,3 +568,4 @@ def healthz():
 
 STARTED = _now()
 threading.Thread(target=_background, daemon=True).start()
+threading.Thread(target=_sched_background, daemon=True).start()
