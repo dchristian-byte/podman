@@ -1,6 +1,9 @@
 services:
   mikrotik-fleet:
-    build: .
+    build:
+      context: .
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-unknown}
     image: localhost/mikrotik-fleet:latest
     container_name: mikrotik-fleet
     restart: unless-stopped

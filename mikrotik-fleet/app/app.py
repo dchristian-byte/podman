@@ -39,6 +39,18 @@ ROUTER_TIMEOUT = float(env("ROUTER_TIMEOUT", "15"))
 DEFAULT_CHANNEL = env("ROUTEROS_CHANNEL", "stable")
 UPGRADE_FEED = env("UPGRADE_FEED", "https://upgrade.mikrotik.com/routeros/NEWESTa7.{channel}")
 
+def _read_version():
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")) as f:
+            return f.read().strip()
+    except OSError:
+        return "dev"
+
+
+APP_VERSION = _read_version()
+GIT_COMMIT = env("GIT_COMMIT", "unknown")
+STARTED = None  # set at import below
+
 REFRESH_SECONDS = int(env("REFRESH_SECONDS", "60"))
 DASHBOARD_USER = env("DASHBOARD_USER", "")
 DASHBOARD_PASSWORD = env("DASHBOARD_PASSWORD", "")
@@ -349,7 +361,8 @@ def do_action(row, action):
 @app.get("/")
 @require_auth
 def index():
-    return render_template("index.html", refresh=REFRESH_SECONDS)
+    return render_template("index.html", refresh=REFRESH_SECONDS,
+                           version=APP_VERSION, commit=GIT_COMMIT, started=STARTED)
 
 
 @app.get("/api/status")
@@ -357,7 +370,8 @@ def index():
 def api_status():
     with _lock:
         rows = [dict(r, last_action=_actions.get(r["host"])) for r in _rows]
-        return jsonify(updated=_meta["updated"], error=_meta["error"], rows=rows)
+        return jsonify(updated=_meta["updated"], error=_meta["error"], rows=rows,
+                       version=APP_VERSION, commit=GIT_COMMIT)
 
 
 @app.post("/api/refresh")
@@ -395,9 +409,15 @@ def api_action(action):
     return jsonify(results)
 
 
+@app.get("/version")
+def version():
+    return jsonify(version=APP_VERSION, commit=GIT_COMMIT, started=STARTED)
+
+
 @app.get("/healthz")
 def healthz():
     return "ok"
 
 
+STARTED = _now()
 threading.Thread(target=_background, daemon=True).start()

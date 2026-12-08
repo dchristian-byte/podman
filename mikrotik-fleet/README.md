@@ -100,14 +100,27 @@ tunnel interface too.
 
 ## Deploy (on podman, as root)
 
+First time:
 ```
+cd /root && git clone https://github.com/dchristian-byte/podman.git
 cd /root/podman/mikrotik-fleet
 cp .env.example .env && vi .env
 cp routers.example.json routers.json && vi routers.json      # or: echo '{}' > routers.json
 ss -ltnp | grep ':8090 '                                       # must print nothing
-BUILDAH_FORMAT=docker podman compose up -d --build
-podman logs -f mikrotik-fleet
+./deploy.sh
 ```
+
+Every update after that:
+```
+cd /root/podman/mikrotik-fleet && ./deploy.sh
+```
+
+`deploy.sh` pulls the latest code, runs `podman compose down`, then
+`BUILDAH_FORMAT=docker podman compose up -d --build` with the git commit baked in.
+The `down` matters: `up --build` alone can leave the old container running.
+
+The running version shows next to the title, in the page footer (with the git commit) and at
+`/version`. Compare it with `VERSION` in the repo to confirm an update took effect.
 
 Open `http://10.100.7.5:8090/`. If firewalld is on:
 `firewall-cmd --add-port=8090/tcp --permanent && firewall-cmd --reload`.
