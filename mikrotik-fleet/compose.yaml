@@ -1,0 +1,11 @@
+services:
+  mikrotik-fleet:
+    build: .
+    image: localhost/mikrotik-fleet:latest
+    container_name: mikrotik-fleet
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "${FLEET_HOST_PORT:-8090}:8000"
+    volumes:
+      - ./routers.json:/app/routers.json:ro,Z

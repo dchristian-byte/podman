@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MikroTik Fleet</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font-family: system-ui, sans-serif; margin: 1.5rem; color: #1d2330; background: #f6f7f9; }
+  h1 { font-size: 1.4rem; margin: 0 0 .25rem; }
+  .sub { color: #5b6475; margin-bottom: 1rem; font-size: .9rem; }
+  .bar { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-bottom: 1rem; }
+  .tiles { display: flex; gap: .75rem; flex-wrap: wrap; margin-bottom: 1rem; }
+  .tile { background: #fff; border-radius: 8px; padding: .6rem 1rem; box-shadow: 0 1px 2px rgba(0,0,0,.06); min-width: 8rem; }
+  .tile b { display: block; font-size: 1.4rem; }
+  .tile span { color: #5b6475; font-size: .8rem; }
+  button { border: 1px solid #c4cad6; background: #fff; border-radius: 6px; padding: .35rem .7rem; cursor: pointer; font-size: .82rem; }
+  button:hover { background: #eef1f6; }
+  button.warn { border-color: #d08a1e; color: #8a5300; }
+  button.danger { border-color: #c2413b; color: #a12d28; }
+  button:disabled { opacity: .4; cursor: default; }
+  table { border-collapse: collapse; width: 100%; background: #fff; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  th, td { padding: .5rem .6rem; text-align: left; border-bottom: 1px solid #eceef2; font-size: .84rem; vertical-align: top; }
+  th { background: #eef1f6; font-weight: 600; }
+  a { color: #1f5fbf; text-decoration: none; }
+  .ok { color: #1c7c3a; }
+  .up { color: #b06400; font-weight: 600; }
+  .muted { color: #8b93a3; font-size: .76rem; }
+  .dot { display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; margin-right: .3rem; }
+  .sev { display: inline-block; border-radius: 4px; padding: 0 .3rem; font-size: .74rem; margin: 1px 0; }
+  .s0,.s1 { background: #e7eefc; } .s2 { background: #fff3c4; } .s3 { background: #ffd9a8; } .s4 { background: #ffb3a8; } .s5 { background: #e45959; color: #fff; }
+  td.actions { white-space: nowrap; }
+  #banner { display: none; background: #fde8e6; color: #8a1c14; padding: .5rem .8rem; border-radius: 6px; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<h1>MikroTik Fleet</h1>
+<div class="sub">Status from Zabbix, latest version from MikroTik. Refreshes every {{ refresh }}s. <span id="updated"></span></div>
+<div id="banner"></div>
+<div class="tiles" id="tiles"></div>
+<div class="bar">
+  <button onclick="refresh()">Refresh now</button>
+  <button class="warn" onclick="bulk('update')">Update selected</button>
+  <button class="warn" onclick="bulk('firmware')">Upgrade firmware selected</button>
+  <button class="danger" onclick="bulk('reboot')">Reboot selected</button>
+  <span id="msg" class="muted"></span>
+</div>
+<table>
+  <thead><tr>
+    <th><input type="checkbox" onclick="toggleAll(this)"></th>
+    <th>Device</th><th>Model</th><th>Version</th><th>Latest</th><th>Firmware</th>
+    <th>Reach</th><th>Uptime</th><th>Load</th><th>Sensors</th><th>Problems</th><th></th>
+  </tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+<script>
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const msg = t => document.getElementById("msg").textContent = t;
+const pct = v => v == null ? "–" : v + "%";
+
+function row(r) {
+  const h = esc(r.host);
+  const name = r.zabbix_link ? `<a href="${esc(r.zabbix_link)}" target="_blank">${esc(r.name)}</a>` : esc(r.name);
+  const latest = r.os === "SwOS" ? `<span class="muted">n/a</span>`
+    : r.update_available ? `<span class="up">${esc(r.latest_version)}</span>`
+    : r.latest_version ? `<span class="ok">${esc(r.latest_version)}</span>` : `<span class="muted">unknown</span>`;
+  const fw = !r.firmware ? `<span class="muted">n/a</span>`
+    : r.firmware_upgrade_available ? `<span class="up">${esc(r.firmware)} → ${esc(r.version)}</span>`
+    : `<span class="ok">${esc(r.firmware)}</span>`;
+  const color = r.ping === false || r.snmp === "down" ? "#d0342c" : r.ping || r.snmp === "up" ? "#2aa04a" : "#b8bec9";
+  const reach = `<span class="dot" style="background:${color}"></span>${r.ping === false ? "no ping" : r.rtt_ms != null ? r.rtt_ms + " ms" : ""}
+    <div class="muted">SNMP ${esc(r.snmp)}</div>`;
+  const sensors = Object.entries(r.sensors || {}).map(([k, v]) => `${esc(k)} ${esc(v)}`).join("<br>");
+  const probs = (r.problems || []).map(p => `<span class="sev s${p.severity}" title="${esc(p.severity_name)}">${esc(p.name)}</span>`).join("<br>") || `<span class="ok">none</span>`;
+  const dis = !r.actions;
+  return `<tr>
+    <td><input type="checkbox" class="sel" value="${h}" ${dis ? "disabled" : ""}></td>
+    <td><b>${name}</b><div class="muted">${esc(r.identity)} · ${esc(r.address)}</div></td>
+    <td>${esc(r.model)}<div class="muted">${esc(r.serial)}</div></td>
+    <td>${esc(r.version)}<div class="muted">${esc(r.os)}${r.channel ? " · " + esc(r.channel) : ""}</div></td>
+    <td>${latest}</td>
+    <td>${fw}</td>
+    <td>${reach}</td>
+    <td>${esc(r.uptime)}</td>
+    <td>CPU ${pct(r.cpu)}<div class="muted">RAM ${pct(r.mem)} · disk ${pct(r.disk)}</div></td>
+    <td class="muted">${sensors}</td>
+    <td>${probs}</td>
+    <td class="actions">
+      <button data-h="${h}" onclick="one(this.dataset.h,'update')" class="warn" ${dis || !r.update_available ? "disabled" : ""}>Update</button>
+      <button data-h="${h}" onclick="one(this.dataset.h,'firmware')" class="warn" ${dis || !r.firmware_upgrade_available ? "disabled" : ""}>Firmware</button>
+      <button data-h="${h}" onclick="one(this.dataset.h,'reboot')" class="danger" ${dis ? "disabled" : ""}>Reboot</button>
+      ${r.last_action ? `<div class="muted">${esc(r.last_action)}</div>` : ""}
+    </td></tr>`;
+}
+
+function tiles(rows) {
+  const t = (n, label) => `<div class="tile"><b>${n}</b><span>${label}</span></div>`;
+  return t(rows.length, "devices")
+    + t(rows.filter(r => r.update_available).length, "RouterOS updates")
+    + t(rows.filter(r => r.firmware_upgrade_available).length, "firmware upgrades")
+    + t(rows.filter(r => r.ping === false || r.snmp === "down").length, "unreachable")
+    + t(rows.reduce((a, r) => a + (r.problems || []).length, 0), "open problems");
+}
+
+function render(d) {
+  document.getElementById("rows").innerHTML = d.rows.map(row).join("");
+  document.getElementById("tiles").innerHTML = tiles(d.rows);
+  document.getElementById("updated").textContent = d.updated ? "Last update " + new Date(d.updated).toLocaleString() + "." : "Waiting for first update…";
+  const b = document.getElementById("banner");
+  b.style.display = d.error ? "block" : "none";
+  b.textContent = d.error ? "Zabbix: " + d.error : "";
+}
+async function load() { render(await (await fetch("api/status")).json()); }
+async function refresh() { msg("Refreshing…"); render(await (await fetch("api/refresh", {method: "POST"})).json()); msg(""); }
+function toggleAll(cb) { document.querySelectorAll(".sel:not(:disabled)").forEach(x => x.checked = cb.checked); }
+const LABEL = {update: "install the latest RouterOS and reboot", firmware: "upgrade RouterBOARD firmware and reboot", reboot: "reboot"};
+async function act(action, hosts) {
+  if (!hosts.length) { msg("Select at least one device."); return; }
+  if (!confirm(`This will ${LABEL[action]} on:\n\n${hosts.join("\n")}\n\nContinue?`)) return;
+  msg(`Sending ${action}…`);
+  const r = await fetch("api/action/" + action, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({hosts})});
+  msg(Object.entries(await r.json()).map(([k, v]) => `${k}: ${v}`).join(" | "));
+  load();
+}
+const one = (h, a) => act(a, [h]);
+const bulk = a => act(a, [...document.querySelectorAll(".sel:checked")].map(x => x.value));
+load(); setInterval(load, 15000);
+</script>
+</body>
+</html>

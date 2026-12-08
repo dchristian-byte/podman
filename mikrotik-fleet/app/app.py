@@ -1,0 +1,403 @@
+"""mikrotik-fleet: MikroTik version dashboard.
+
+Status (RouterOS version, firmware, model, CPU, RAM, temperature, ping, problems) comes from the
+Zabbix API. The latest RouterOS version comes from MikroTik's public upgrade feed.
+Update / firmware / reboot buttons talk to each router directly over the RouterOS REST API.
+"""
+import json
+import os
+import re
+import secrets
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from functools import wraps
+
+import requests
+import urllib3
+from flask import Flask, Response, jsonify, render_template, request
+
+env = os.environ.get
+
+# Zabbix
+ZABBIX_URL = env("ZABBIX_URL", "").rstrip("/")
+ZABBIX_PUBLIC_URL = (env("ZABBIX_PUBLIC_URL") or ZABBIX_URL).rstrip("/")
+ZABBIX_TOKEN = env("ZABBIX_TOKEN", "")
+ZABBIX_VERIFY_TLS = env("ZABBIX_VERIFY_TLS", "true").lower() in ("1", "true", "yes")
+ZABBIX_HOST_GROUPS = [g.strip() for g in env("ZABBIX_HOST_GROUPS", "").split(",") if g.strip()]
+ZABBIX_TEMPLATE_MATCH = env("ZABBIX_TEMPLATE_MATCH", "mikrotik")
+
+# Routers (actions only)
+ROUTERS_FILE = env("ROUTERS_FILE", "/app/routers.json")
+FLEET_USER = env("FLEET_USER", "fleet")
+FLEET_PASSWORD = env("FLEET_PASSWORD", "")
+VERIFY_TLS = env("VERIFY_TLS", "false").lower() in ("1", "true", "yes")
+ROUTER_TIMEOUT = float(env("ROUTER_TIMEOUT", "15"))
+
+# Upgrade feed
+DEFAULT_CHANNEL = env("ROUTEROS_CHANNEL", "stable")
+UPGRADE_FEED = env("UPGRADE_FEED", "https://upgrade.mikrotik.com/routeros/NEWESTa7.{channel}")
+
+REFRESH_SECONDS = int(env("REFRESH_SECONDS", "60"))
+DASHBOARD_USER = env("DASHBOARD_USER", "")
+DASHBOARD_PASSWORD = env("DASHBOARD_PASSWORD", "")
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+app = Flask(__name__)
+_lock = threading.Lock()
+_rows = []  # last snapshot
+_meta = {"updated": None, "error": None}
+_actions = {}  # zabbix host name -> last action text
+_latest_cache = {}  # channel -> (fetched_at, version)
+
+SEVERITY = ["Not classified", "Information", "Warning", "Average", "High", "Disaster"]
+
+
+# ---------------------------------------------------------------- helpers
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def require_auth(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        if DASHBOARD_USER and DASHBOARD_PASSWORD:
+            a = request.authorization
+            if not (
+                a is not None
+                and secrets.compare_digest(a.username or "", DASHBOARD_USER)
+                and secrets.compare_digest(a.password or "", DASHBOARD_PASSWORD)
+            ):
+                return Response("Authentication required", 401,
+                                {"WWW-Authenticate": 'Basic realm="mikrotik-fleet"'})
+        return fn(*args, **kwargs)
+    return wrapper
+
+
+def vtuple(v):
+    """'7.25.2' -> (7, 25, 2). None for anything that is not plain dotted numbers."""
+    m = re.match(r"^\s*(\d+(?:\.\d+)*)\s*$", v or "")
+    return tuple(int(x) for x in m.group(1).split(".")) if m else None
+
+
+def newer(a, b):
+    """True if version a is newer than version b."""
+    ta, tb = vtuple(a), vtuple(b)
+    if ta and tb:
+        return ta > tb
+    return bool(a and b and a != b)
+
+
+def fmt_uptime(sec):
+    try:
+        s = int(float(sec))
+    except (TypeError, ValueError):
+        return None
+    d, s = divmod(s, 86400)
+    h, s = divmod(s, 3600)
+    return f"{d}d {h}h" if d else f"{h}h {s // 60}m"
+
+
+def load_overrides():
+    """routers.json: optional per-host settings keyed by Zabbix host name."""
+    try:
+        with open(ROUTERS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    return data.get("routers", data) if isinstance(data, dict) else {}
+
+
+# ---------------------------------------------------------------- Zabbix
+class Zabbix:
+    def __init__(self):
+        if not ZABBIX_URL or not ZABBIX_TOKEN:
+            raise RuntimeError("ZABBIX_URL and ZABBIX_TOKEN must be set in .env")
+        self.url = ZABBIX_URL + "/api_jsonrpc.php"
+        self._id = 0
+
+    def call(self, method, params):
+        self._id += 1
+        r = requests.post(
+            self.url,
+            json={"jsonrpc": "2.0", "method": method, "params": params, "id": self._id},
+            headers={"Authorization": f"Bearer {ZABBIX_TOKEN}"},
+            verify=ZABBIX_VERIFY_TLS, timeout=30,
+        )
+        r.raise_for_status()
+        d = r.json()
+        if "error" in d:
+            e = d["error"]
+            raise RuntimeError(f"Zabbix {method}: {e.get('message')} {e.get('data', '')}".strip())
+        return d["result"]
+
+
+ITEM_PREFIXES = [
+    "system.sw.os", "system.hw.firmware", "system.hw.model", "system.hw.serialnumber",
+    "system.name", "system.descr", "system.net.uptime", "system.hw.uptime", "system.cpu.util",
+    "vm.memory.util", "vfs.fs.pused", "sensor.", "icmpping", "zabbix[host,snmp,available]",
+]
+
+
+def select_hosts(zbx):
+    params = {
+        "output": ["hostid", "host", "name", "description", "status"],
+        "selectInterfaces": ["ip", "dns", "useip", "type", "main", "available"],
+        "selectHostGroups": ["name"],
+        "filter": {"status": "0"},
+        "sortfield": "name",
+    }
+    if ZABBIX_HOST_GROUPS:
+        groups = zbx.call("hostgroup.get", {"output": ["groupid"], "filter": {"name": ZABBIX_HOST_GROUPS}})
+        params["groupids"] = [g["groupid"] for g in groups]
+    else:
+        tpls = zbx.call("template.get", {"output": ["templateid"], "search": {"name": ZABBIX_TEMPLATE_MATCH}})
+        params["templateids"] = [t["templateid"] for t in tpls]
+    if not params.get("groupids") and not params.get("templateids"):
+        return []
+    return zbx.call("host.get", params)
+
+
+def latest_version(channel):
+    hit = _latest_cache.get(channel)
+    if hit and time.time() - hit[0] < 3600:
+        return hit[1]
+    try:
+        r = requests.get(UPGRADE_FEED.format(channel=channel), timeout=10)
+        r.raise_for_status()
+        v = r.text.split()[0]
+    except Exception as e:
+        app.logger.warning("upgrade feed for %s failed: %s", channel, e)
+        v = hit[1] if hit else None
+    _latest_cache[channel] = (time.time(), v)
+    return v
+
+
+def collect():
+    zbx = Zabbix()
+    hosts = select_hosts(zbx)
+    ids = [h["hostid"] for h in hosts]
+    items, triggers = [], []
+    if ids:
+        items = zbx.call("item.get", {
+            "hostids": ids,
+            "output": ["hostid", "key_", "name", "lastvalue", "lastclock", "units", "state"],
+            "search": {"key_": ITEM_PREFIXES}, "searchByAny": True, "startSearch": True,
+            "filter": {"status": "0"},
+        })
+        triggers = zbx.call("trigger.get", {
+            "hostids": ids, "output": ["description", "priority", "lastchange"],
+            "selectHosts": ["hostid"], "filter": {"value": "1"},
+            "monitored": True, "skipDependent": True, "expandDescription": True,
+            "sortfield": "priority", "sortorder": "DESC",
+        })
+
+    by_host = {}
+    for it in items:
+        by_host.setdefault(it["hostid"], []).append(it)
+    probs = {}
+    for t in triggers:
+        for h in t.get("hosts", []):
+            probs.setdefault(h["hostid"], []).append(t)
+
+    overrides = load_overrides()
+    rows = [build_row(h, by_host.get(h["hostid"], []), probs.get(h["hostid"], []),
+                      overrides.get(h["host"], {})) for h in hosts]
+    return [r for r in rows if not r["hidden"]]
+
+
+def build_row(h, items, problems, ov):
+    live = [it for it in items if it.get("state") == "0" and it.get("lastclock", "0") != "0"]
+
+    def val(key):
+        for it in live:
+            if it["key_"] == key or it["key_"].startswith(key + "["):
+                return it["lastvalue"]
+        return None
+
+    def vals(prefix):
+        return [it for it in live if it["key_"].startswith(prefix)]
+
+    iface = next((i for i in h.get("interfaces", []) if i.get("main") == "1"), {})
+    addr = iface.get("ip") if iface.get("useip") == "1" else iface.get("dns")
+    descr = val("system.descr") or ""
+    swos = "SwOS" in descr
+    os_version = val("system.sw.os")
+    if swos:
+        m = re.search(r"SwOS v?([\d.]+)", descr)
+        os_version = m.group(1) if m else None
+
+    model = val("system.hw.model") or descr
+    model = re.sub(r"^RouterOS\s+", "", model)
+    model = re.sub(r"\s+(SwOS\s+)?v?\d+(\.\d+)+\S*$", "", model)
+
+    firmware = None if swos else val("system.hw.firmware")
+    channel = ov.get("channel", DEFAULT_CHANNEL)
+    latest = None if swos else latest_version(channel)
+
+    cpu = [float(i["lastvalue"]) for i in vals("system.cpu.util")]
+    disk = [float(i["lastvalue"]) for i in vals("vfs.fs.pused")]
+    sensors = {}
+    for it in vals("sensor."):
+        sensors[it["name"].split(": ", 1)[-1]] = f'{float(it["lastvalue"]):g}{it.get("units", "")}'
+
+    mem = val("vm.memory.util")
+    ping = val("icmpping")
+    rtt = val("icmppingsec")
+    snmp = val("zabbix[host,snmp,available]") or iface.get("available")
+    address = ov.get("host", addr)
+
+    return {
+        "hostid": h["hostid"],
+        "name": h["name"],
+        "host": h["host"],
+        "address": address,
+        "identity": val("system.name"),
+        "model": model or None,
+        "serial": val("system.hw.serialnumber"),
+        "os": "SwOS" if swos else "RouterOS",
+        "version": os_version,
+        "channel": None if swos else channel,
+        "latest_version": latest,
+        "update_available": bool(latest and os_version and newer(latest, os_version)),
+        "firmware": firmware,
+        "firmware_upgrade_available": bool(firmware and os_version and newer(os_version, firmware)),
+        "uptime": fmt_uptime(val("system.net.uptime") or val("system.hw.uptime")),
+        "cpu": round(sum(cpu) / len(cpu)) if cpu else None,
+        "mem": round(float(mem)) if mem else None,
+        "disk": round(max(disk)) if disk else None,
+        "sensors": sensors,
+        "ping": None if ping is None else ping == "1",
+        "rtt_ms": round(float(rtt) * 1000, 1) if rtt else None,
+        "snmp": {"1": "up", "2": "down"}.get(str(snmp), "unknown"),
+        "problems": [{"name": p["description"], "severity": int(p["priority"]),
+                      "severity_name": SEVERITY[int(p["priority"])]} for p in problems],
+        "actions": bool(not swos and ov.get("actions", True) and address),
+        "hidden": bool(ov.get("hide", False)),
+        "zabbix_link": f"{ZABBIX_PUBLIC_URL}/zabbix.php?action=problem.view&hostids%5B%5D={h['hostid']}"
+                       if ZABBIX_PUBLIC_URL else None,
+    }
+
+
+def refresh():
+    try:
+        rows = collect()
+        with _lock:
+            _rows[:] = rows
+            _meta.update(updated=_now(), error=None)
+    except Exception as e:
+        app.logger.error("refresh failed: %s", e)
+        with _lock:
+            _meta.update(error=str(e))
+
+
+def _background():
+    while True:
+        refresh()
+        time.sleep(REFRESH_SECONDS)
+
+
+# ---------------------------------------------------------------- RouterOS actions
+class RouterOS:
+    def __init__(self, address, ov):
+        self.base = f"https://{address}:{ov.get('port', 443)}/rest"
+        self.auth = (ov.get("user", FLEET_USER), ov.get("password", FLEET_PASSWORD))
+        self.verify = ov.get("verify_tls", VERIFY_TLS)
+
+    def post(self, path, timeout=ROUTER_TIMEOUT):
+        r = requests.post(self.base + path, auth=self.auth, verify=self.verify, json={}, timeout=timeout)
+        if r.status_code >= 400:
+            try:
+                d = r.json()
+                msg = d.get("detail") or d.get("message") or r.text
+            except ValueError:
+                msg = r.text
+            raise RuntimeError(f"HTTP {r.status_code}: {msg}".strip())
+        return r.json() if r.content else None
+
+
+def _fire(api, path, label):
+    """Run a command that ends in a reboot. A dropped or timed-out reply means it started."""
+    try:
+        api.post(path, timeout=90)
+        return f"{label}: sent"
+    except (requests.ConnectionError, requests.Timeout):
+        return f"{label}: sent (router dropped the connection, likely rebooting)"
+    except RuntimeError as e:
+        if "Session closed" in str(e):
+            return f"{label}: sent (session closed, likely rebooting)"
+        raise
+
+
+def do_action(row, action):
+    api = RouterOS(row["address"], load_overrides().get(row["host"], {}))
+    if action == "reboot":
+        return _fire(api, "/system/reboot", "reboot")
+    if action == "update":
+        # The router checks its own channel, downloads the new version and reboots to install it.
+        api.post("/system/package/update/check-for-updates", timeout=60)
+        return _fire(api, "/system/package/update/install", "RouterOS update")
+    if action == "firmware":
+        api.post("/system/routerboard/upgrade")
+        return _fire(api, "/system/reboot", "firmware upgrade + reboot")
+    raise ValueError("unknown action")
+
+
+# ---------------------------------------------------------------- routes
+@app.get("/")
+@require_auth
+def index():
+    return render_template("index.html", refresh=REFRESH_SECONDS)
+
+
+@app.get("/api/status")
+@require_auth
+def api_status():
+    with _lock:
+        rows = [dict(r, last_action=_actions.get(r["host"])) for r in _rows]
+        return jsonify(updated=_meta["updated"], error=_meta["error"], rows=rows)
+
+
+@app.post("/api/refresh")
+@require_auth
+def api_refresh():
+    refresh()
+    return api_status()
+
+
+@app.post("/api/action/<action>")
+@require_auth
+def api_action(action):
+    if action not in ("reboot", "update", "firmware"):
+        return jsonify(error="unknown action"), 400
+    names = (request.get_json(silent=True) or {}).get("hosts") or []
+    with _lock:
+        rows = {r["host"]: r for r in _rows}
+
+    def run(n):
+        row = rows.get(n)
+        if not row:
+            return n, "error: unknown host"
+        if not row["actions"]:
+            return n, "error: actions disabled for this device"
+        try:
+            return n, do_action(row, action)
+        except Exception as e:
+            return n, f"error: {e}"
+
+    results = {}
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        for n, msg in ex.map(run, names):
+            results[n] = msg
+            _actions[n] = f"{_now()} {msg}"
+    return jsonify(results)
+
+
+@app.get("/healthz")
+def healthz():
+    return "ok"
+
+
+threading.Thread(target=_background, daemon=True).start()
