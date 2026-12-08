@@ -48,6 +48,7 @@
   .sev { display: inline-block; border-radius: 4px; padding: 0 .3rem; font-size: .74rem; margin: 1px 0; color: var(--s-fg); }
   .s0,.s1 { background: var(--s1); } .s2 { background: var(--s2); } .s3 { background: var(--s3); } .s4 { background: var(--s4); } .s5 { background: var(--s5); color: #fff; }
   td.actions { white-space: nowrap; }
+  footer { margin-top: 1rem; color: var(--muted); font-size: .76rem; }
   #banner { display: none; background: var(--banner-bg); color: var(--banner-fg); padding: .5rem .8rem; border-radius: 6px; margin-bottom: 1rem; }
 </style>
 <script>
@@ -72,7 +73,7 @@
 </head>
 <body>
 <div class="top">
-<h1>MikroTik Fleet</h1>
+<h1>MikroTik Fleet <span class="muted">v{{ version }}</span></h1>
 <button id="theme" onclick="cycleTheme()" title="Auto follows your OS setting"></button>
 </div>
 <div class="sub">Status from Zabbix, latest version from MikroTik. Refreshes every {{ refresh }}s. <span id="updated"></span></div>
@@ -93,6 +94,7 @@
   </tr></thead>
   <tbody id="rows"></tbody>
 </table>
+<footer>mikrotik-fleet v{{ version }} · commit {{ commit }} · started {{ started }}</footer>
 <script>
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const msg = t => document.getElementById("msg").textContent = t;
