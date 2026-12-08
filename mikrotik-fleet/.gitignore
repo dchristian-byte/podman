@@ -1,3 +1,4 @@
 .env
 routers.json
 __pycache__/
+backups/

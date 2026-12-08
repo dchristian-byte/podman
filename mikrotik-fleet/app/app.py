@@ -6,6 +6,7 @@ Update / firmware / reboot buttons talk to each router directly over the RouterO
 """
 import json
 import os
+import posixpath
 import re
 import secrets
 import threading
@@ -14,9 +15,10 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from functools import wraps
 
+import paramiko
 import requests
 import urllib3
-from flask import Flask, Response, jsonify, render_template, request
+from flask import Flask, Response, abort, jsonify, render_template, request, send_from_directory
 
 env = os.environ.get
 
@@ -330,8 +332,8 @@ class RouterOS:
             raise RuntimeError(f"HTTP {r.status_code}: {msg}".strip())
         return r.json() if r.content else None
 
-    def post(self, path, timeout=ROUTER_TIMEOUT):
-        return self.req("POST", path, {}, timeout)
+    def post(self, path, body=None, timeout=ROUTER_TIMEOUT):
+        return self.req("POST", path, body or {}, timeout)
 
     def get(self, path):
         return self.req("GET", path)
@@ -356,8 +358,116 @@ def _fire(api, path, label):
         raise
 
 
+# ---------------------------------------------------------------- backups
+# Before every update or firmware upgrade the router saves a binary backup (.backup, for a full
+# restore on the same device) and a text export (.rsc, readable). The dashboard copies files named
+# fleet-* off the router over SFTP into BACKUP_DIR/<host>/, then deletes them on the router to save
+# flash space.
+BACKUP_DIR = env("BACKUP_DIR", "/app/backups")
+BACKUP_KEEP = int(env("BACKUP_KEEP", "20"))  # backup sets kept per device
+BACKUP_PASSWORD = env("BACKUP_PASSWORD", "")
+SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _ros_quote(v):
+    return '"' + v.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$") + '"'
+
+
+def _backup_args():
+    return f"password={_ros_quote(BACKUP_PASSWORD)}" if BACKUP_PASSWORD else "dont-encrypt=yes"
+
+
+def _host_dir(host):
+    if not SAFE_NAME.match(host):
+        raise ValueError("unsafe host name")
+    d = os.path.join(BACKUP_DIR, host)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def pull_backups(row):
+    """Copy fleet-* backup files off the router, then delete them there. Returns names copied."""
+    ov = load_overrides().get(row["host"], {})
+    api = RouterOS(row["address"], ov)
+    files = [f for f in (api.get("/file") or [])
+             if posixpath.basename(f.get("name", "")).startswith("fleet-")
+             and f.get("name", "").endswith((".backup", ".rsc"))]
+    if not files:
+        return []
+    dest = _host_dir(row["host"])
+    copied = []
+    t = paramiko.Transport((row["address"], int(ov.get("ssh_port", 22))))
+    try:
+        t.banner_timeout = t.auth_timeout = ROUTER_TIMEOUT
+        t.connect(username=ov.get("user", FLEET_USER), password=ov.get("password", FLEET_PASSWORD))
+        sftp = paramiko.SFTPClient.from_transport(t)
+        for f in files:
+            base = posixpath.basename(f["name"])
+            if not SAFE_NAME.match(base):
+                continue
+            tmp = os.path.join(dest, "." + base + ".part")
+            sftp.get(f["name"], tmp)
+            os.replace(tmp, os.path.join(dest, base))
+            api.delete(f"/file/{f['.id']}")
+            copied.append(base)
+    finally:
+        t.close()
+    prune_backups(row["host"])
+    return copied
+
+
+def prune_backups(host):
+    sets = list_backups(host)
+    for b in sets[BACKUP_KEEP:]:
+        for f in b["files"]:
+            try:
+                os.remove(os.path.join(BACKUP_DIR, host, f))
+            except OSError:
+                pass
+
+
+def list_backups(host):
+    """Backup sets for a device, newest first: [{"name", "files": [...], "time", "size"}]."""
+    d = os.path.join(BACKUP_DIR, host)
+    if not SAFE_NAME.match(host) or not os.path.isdir(d):
+        return []
+    sets = {}
+    for f in os.listdir(d):
+        if f.startswith(".") or not f.endswith((".backup", ".rsc")):
+            continue
+        st = os.stat(os.path.join(d, f))
+        b = sets.setdefault(f.rsplit(".", 1)[0], {"files": [], "mtime": 0, "size": 0})
+        b["files"].append(f)
+        b["mtime"] = max(b["mtime"], st.st_mtime)
+        b["size"] += st.st_size
+    out = [{"name": k, "files": sorted(v["files"]), "size": v["size"],
+            "time": datetime.fromtimestamp(v["mtime"], timezone.utc).isoformat(timespec="seconds")}
+           for k, v in sets.items()]
+    return sorted(out, key=lambda b: b["time"], reverse=True)
+
+
+def make_backup(row, reason):
+    """Save a backup + export on the router and copy both here. Raises if anything fails."""
+    api = RouterOS(row["address"], load_overrides().get(row["host"], {}))
+    name = f"fleet-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{reason}"
+    body = {"name": name}
+    body.update({"password": BACKUP_PASSWORD} if BACKUP_PASSWORD else {"dont-encrypt": "yes"})
+    api.post("/system/backup/save", body, timeout=60)
+    api.post("/export", {"file": name}, timeout=60)
+    time.sleep(2)
+    copied = pull_backups(row)
+    if not any(c.startswith(name) and c.endswith(".backup") for c in copied):
+        raise RuntimeError("backup was saved on the router but could not be copied off it")
+    return name
+
+
 def do_action(row, action):
     api = RouterOS(row["address"], load_overrides().get(row["host"], {}))
+    if action in ("update", "firmware"):
+        try:
+            make_backup(row, "pre-" + action)
+        except Exception as e:
+            raise RuntimeError(f"backup failed, nothing was changed: {e}")
     if action == "reboot":
         return _fire(api, "/system/reboot", "reboot")
     if action == "update":
@@ -374,11 +484,13 @@ def do_action(row, action):
 # Each job is a one-time entry in the router's own /system scheduler, so it runs even if the
 # tunnel or this container is down at that time. The entry removes itself before it reboots.
 SCHED_PREFIX = "fleet-"
+SCHED_BACKUP = (':local d [/system clock get date]; :local b ("fleet-" . $d . "-sched-{action}"); '
+                '/system backup save name=$b {backup_args}; /export file=$b; :delay 5s; ')
 SCHED_SCRIPTS = {
-    "update": ('/system scheduler remove [find name="{name}"]; '
+    "update": ('/system scheduler remove [find name="{name}"]; ' + SCHED_BACKUP +
                '/system package update check-for-updates once; :delay 10s; '
                '/system package update install'),
-    "firmware": ('/system scheduler remove [find name="{name}"]; '
+    "firmware": ('/system scheduler remove [find name="{name}"]; ' + SCHED_BACKUP +
                  '/system routerboard upgrade; :delay 5s; /system reboot'),
     "reboot": '/system scheduler remove [find name="{name}"]; /system reboot',
 }
@@ -410,12 +522,20 @@ def read_schedule(row):
     return out
 
 
+def _read_and_collect(row):
+    read_schedule(row)
+    try:
+        pull_backups(row)
+    except Exception as e:
+        _sched.get(row["host"], {})["backup_error"] = str(e)
+
+
 def refresh_schedules(rows=None):
     if rows is None:
         with _lock:
             rows = [r for r in _rows if r["actions"]]
     with ThreadPoolExecutor(max_workers=8) as ex:
-        list(ex.map(read_schedule, rows))
+        list(ex.map(_read_and_collect, rows))
 
 
 def _sched_background():
@@ -439,7 +559,7 @@ def schedule_job(row, action, date, tm):
         "start-date": date,
         "start-time": tm,
         "interval": "0s",
-        "on-event": SCHED_SCRIPTS[action].format(name=name),
+        "on-event": SCHED_SCRIPTS[action].format(name=name, action=action, backup_args=_backup_args()),
         "comment": f"mikrotik-fleet {APP_VERSION}, set {_now()}",
     })
     return f"{action} scheduled for {date} {tm} (router time)"
@@ -457,7 +577,8 @@ def index():
 @require_auth
 def api_status():
     with _lock:
-        rows = [dict(r, last_action=_actions.get(r["host"]), schedule=_sched.get(r["host"]))
+        rows = [dict(r, last_action=_actions.get(r["host"]), schedule=_sched.get(r["host"]),
+                     backups=list_backups(r["host"]))
                 for r in _rows]
         return jsonify(updated=_meta["updated"], error=_meta["error"], rows=rows,
                        version=APP_VERSION, commit=GIT_COMMIT)
@@ -554,6 +675,38 @@ def api_schedule_cancel():
     _actions[row["host"]] = f"{_now()} {msg}"
     read_schedule(row)
     return jsonify({row["host"]: msg})
+
+
+@app.post("/api/backup")
+@require_auth
+def api_backup():
+    names = (request.get_json(silent=True) or {}).get("hosts") or []
+    with _lock:
+        rows = {r["host"]: r for r in _rows}
+
+    def run(n):
+        row = rows.get(n)
+        if not row or not row["actions"]:
+            return n, "error: backups not available for this device"
+        try:
+            return n, "backup saved: " + make_backup(row, "manual")
+        except Exception as e:
+            return n, f"backup error: {e}"
+
+    results = {}
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        for n, msg in ex.map(run, names):
+            results[n] = msg
+            _actions[n] = f"{_now()} {msg}"
+    return jsonify(results)
+
+
+@app.get("/backups/<host>/<filename>")
+@require_auth
+def download_backup(host, filename):
+    if not SAFE_NAME.match(host) or not SAFE_NAME.match(filename) or filename.startswith("."):
+        abort(404)
+    return send_from_directory(os.path.join(BACKUP_DIR, host), filename, as_attachment=True)
 
 
 @app.get("/version")

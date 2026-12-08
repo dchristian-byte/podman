@@ -10,6 +10,8 @@ export BUILDAH_FORMAT=docker
 
 [ -f .env ] || { echo "Missing .env (cp .env.example .env and fill it in)"; exit 1; }
 [ -f routers.json ] || echo '{}' > routers.json
+# Router backups are stored here; the container runs as uid 10001.
+mkdir -p backups && chown 10001:10001 backups && chmod 700 backups
 
 # "down" first: "up --build" alone can keep the old container running.
 podman compose down
