@@ -43,6 +43,23 @@ Every action asks for confirmation first. Select several rows to act on all of t
   update once Zabbix shows the new version (firmware turns orange).
 - **Reboot**: `/system/reboot`.
 
+### Backups
+
+Every **Update** and **Firmware** (clicked or scheduled) first saves on the router a binary
+`.backup` (full restore, same device only) and a text `.rsc` export (readable, secrets hidden).
+If the backup fails, the update is not started. **Back up** on a row, or **Back up selected**,
+takes one on demand.
+
+The dashboard copies files named `fleet-*` off each router over SFTP into
+`/root/podman/mikrotik-fleet/backups/<device>/` on podman and deletes them from the router to
+save flash space. Backups made by scheduled jobs are collected within 5 minutes. Each row shows
+the latest backup with download links, and **all N** lists every kept set. `BACKUP_KEEP` (default
+20) sets how many are kept per device. Set `BACKUP_PASSWORD` to encrypt the `.backup` files; you
+then need that password to restore.
+
+To restore: upload the `.backup` to the router (Winbox, Files) and run
+`/system backup load name=<file>`, or paste the `.rsc` into a terminal.
+
 ### Scheduling
 
 **Schedule…** on a row (or **Schedule selected…** in the toolbar) opens a dialog: pick Update,
@@ -99,19 +116,28 @@ Keys per host, all optional: `host` (address for the buttons), `port`, `user`, `
 ## Router setup (on each RouterOS device, for the buttons)
 
 ```
-/user group add name=fleet policy=read,write,reboot,rest-api,api comment="mikrotik-fleet"
+/user group add name=fleet comment="mikrotik-fleet" \
+    policy=read,write,reboot,policy,test,sensitive,ftp,ssh,rest-api,api
 /user add name=fleet group=fleet address=10.100.7.5/32 password="CHANGE-ME"
 
 /certificate add name=fleet-https common-name=fleet-https days-valid=3650 \
     key-usage=digital-signature,key-encipherment,tls-server
 /certificate sign fleet-https
 /ip service set www-ssl certificate=fleet-https address=10.100.7.5/32 disabled=no
+/ip service set ssh disabled=no
 ```
 
-If **Update** reports `not enough permissions`, add `policy`:
-`/user group set fleet policy=read,write,reboot,policy,rest-api,api`.
-If the input chain drops by default, allow TCP 443 from 10.100.7.5 above that rule, on the
-tunnel interface too.
+Already have the `fleet` group from an earlier version? Just widen it:
+`/user group set fleet policy=read,write,reboot,policy,test,sensitive,ftp,ssh,rest-api,api`
+
+Why each right: `rest-api,api` for the dashboard, `read,write` to read status and create
+scheduler jobs, `reboot` for reboots, `policy,test,sensitive` to save a backup, `ftp,ssh` to copy
+the backup off over SFTP. That is close to full admin (only `password`, `sniff`, `romon` are
+missing), so keep the user locked to `address=10.100.7.5/32` and use a long password.
+
+The SSH service must accept 10.100.7.5. If `/ip service print` shows an `address` list on `ssh`,
+add `10.100.7.5/32` to it. If the input chain drops by default, allow TCP 443 and 22 from
+10.100.7.5 above that rule, on the tunnel interface too.
 
 ## Deploy (on podman, as root)
 

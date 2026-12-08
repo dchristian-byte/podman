@@ -12,3 +12,4 @@ services:
       - "${FLEET_HOST_PORT:-8090}:8000"
     volumes:
       - ./routers.json:/app/routers.json:ro,Z
+      - ./backups:/app/backups:Z

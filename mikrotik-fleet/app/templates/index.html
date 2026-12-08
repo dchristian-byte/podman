@@ -91,6 +91,7 @@
   <button class="warn" onclick="bulk('firmware')">Upgrade firmware selected</button>
   <button class="danger" onclick="bulk('reboot')">Reboot selected</button>
   <button onclick="openSchedule(selected())">Schedule selected…</button>
+  <button onclick="backup(selected())">Back up selected</button>
   <span id="msg" class="muted"></span>
 </div>
 <table>
@@ -107,8 +108,8 @@
     <div class="muted" id="sched-hosts"></div>
     <label>Action
       <select id="sched-action">
-        <option value="update">Update RouterOS (downloads, then reboots)</option>
-        <option value="firmware">Upgrade firmware + reboot</option>
+        <option value="update">Back up, then update RouterOS (reboots)</option>
+        <option value="firmware">Back up, then upgrade firmware + reboot</option>
         <option value="reboot">Reboot only</option>
       </select></label>
     <label>Date <input type="date" id="sched-date" required></label>
@@ -120,6 +121,12 @@
       <button type="submit" class="warn">Schedule</button>
     </div>
   </form>
+</dialog>
+<dialog id="bk">
+  <b>Backups for <span id="bk-host"></span></b>
+  <div class="muted" style="margin:.3rem 0 .6rem">.backup = full restore on this same device · .rsc = readable config export</div>
+  <table id="bk-list"></table>
+  <div style="margin-top:.8rem; text-align:right"><button onclick="document.getElementById('bk').close()">Close</button></div>
 </dialog>
 <footer>mikrotik-fleet v{{ version }} · commit {{ commit }} · started {{ started }}</footer>
 <script>
@@ -159,6 +166,8 @@ function row(r) {
       <button data-h="${h}" onclick="one(this.dataset.h,'firmware')" class="warn" ${dis || !r.firmware_upgrade_available ? "disabled" : ""}>Firmware</button>
       <button data-h="${h}" onclick="one(this.dataset.h,'reboot')" class="danger" ${dis ? "disabled" : ""}>Reboot</button>
       <button data-h="${h}" onclick="openSchedule([this.dataset.h])" ${dis ? "disabled" : ""}>Schedule…</button>
+      <button data-h="${h}" onclick="backup([this.dataset.h])" ${dis ? "disabled" : ""}>Back up</button>
+      ${backupsLine(r)}
       ${jobs(r)}
       ${r.last_action ? `<div class="muted">${esc(r.last_action)}</div>` : ""}
     </td></tr>`;
@@ -170,6 +179,30 @@ function jobs(r) {
   if (s.error) return `<div class="muted" title="${esc(s.error)}">schedule: router not reachable</div>`;
   return s.jobs.map(j => `<div class="job">⏰ ${esc(j.action)} ${esc(j.date)} ${esc(j.time)}${s.tz ? " " + esc(s.tz) : ""}
     <button data-h="${esc(r.host)}" data-id="${esc(j.id)}" onclick="cancelJob(this.dataset.h, this.dataset.id)">cancel</button></div>`).join("");
+}
+
+let current = [];
+const dl = (host, f) => `<a href="backups/${encodeURIComponent(host)}/${encodeURIComponent(f)}">${esc(f.split(".").pop())}</a>`;
+function backupsLine(r) {
+  const b = r.backups || [];
+  if (!b.length) return `<div class="muted">no backups yet</div>`;
+  return `<div class="muted">last backup ${new Date(b[0].time).toLocaleString()}: ${b[0].files.map(f => dl(r.host, f)).join(" · ")}
+    · <a href="#" data-h="${esc(r.host)}" onclick="showBackups(this.dataset.h); return false">all ${b.length}</a></div>`;
+}
+function showBackups(host) {
+  const r = current.find(x => x.host === host);
+  document.getElementById("bk-host").textContent = host;
+  document.getElementById("bk-list").innerHTML = (r.backups || []).map(b =>
+    `<tr><td>${esc(new Date(b.time).toLocaleString())}</td><td>${esc(b.name)}</td><td>${(b.size / 1024).toFixed(0)} KB</td>
+     <td>${b.files.map(f => dl(host, f)).join(" · ")}</td></tr>`).join("");
+  document.getElementById("bk").showModal();
+}
+async function backup(hosts) {
+  if (!hosts.length) { msg("Select at least one device."); return; }
+  msg("Backing up " + hosts.join(", ") + "…");
+  const r = await fetch("api/backup", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({hosts})});
+  msg(Object.entries(await r.json()).map(([k, v]) => `${k}: ${v}`).join(" | "));
+  load();
 }
 
 const selected = () => [...document.querySelectorAll(".sel:checked")].map(x => x.value);
@@ -213,6 +246,7 @@ function tiles(rows) {
 }
 
 function render(d) {
+  current = d.rows;
   document.getElementById("rows").innerHTML = d.rows.map(row).join("");
   document.getElementById("tiles").innerHTML = tiles(d.rows);
   document.getElementById("updated").textContent = d.updated ? "Last update " + new Date(d.updated).toLocaleString() + "." : "Waiting for first update…";
@@ -223,7 +257,7 @@ function render(d) {
 async function load() { render(await (await fetch("api/status")).json()); }
 async function refresh() { msg("Refreshing…"); render(await (await fetch("api/refresh", {method: "POST"})).json()); msg(""); }
 function toggleAll(cb) { document.querySelectorAll(".sel:not(:disabled)").forEach(x => x.checked = cb.checked); }
-const LABEL = {update: "install the latest RouterOS and reboot", firmware: "upgrade RouterBOARD firmware and reboot", reboot: "reboot"};
+const LABEL = {update: "back up, then install the latest RouterOS and reboot", firmware: "back up, then upgrade RouterBOARD firmware and reboot", reboot: "reboot"};
 async function act(action, hosts) {
   if (!hosts.length) { msg("Select at least one device."); return; }
   if (!confirm(`This will ${LABEL[action]} on:\n\n${hosts.join("\n")}\n\nContinue?`)) return;

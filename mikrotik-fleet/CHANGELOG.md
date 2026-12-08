@@ -3,6 +3,15 @@
 Version numbers are in `VERSION`. Bump it in every change:
 third number for fixes, second for new features, first for big breaking changes.
 
+## 1.4.0
+- Every update and firmware upgrade (now or scheduled) first saves a backup on the router:
+  a binary `.backup` and a readable `.rsc` export. If the backup fails, nothing is changed.
+- "Back up" per device and "Back up selected" for many.
+- Backups are copied off the router over SFTP into `./backups/<device>/` on podman, deleted
+  on the router afterwards, and listed on each row with download links. `BACKUP_KEEP` sets
+  how many are kept per device (default 20). Optional `BACKUP_PASSWORD` encrypts `.backup`.
+- Routers need more rights for this; see "Router setup" in the README.
+
 ## 1.3.0
 - Scheduling: "Schedule…" per device and "Schedule selected…" for many. Pick update, firmware
   or reboot plus a date and time. The job is stored in the router's own /system scheduler, runs
