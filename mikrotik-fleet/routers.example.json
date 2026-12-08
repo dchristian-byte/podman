@@ -1,0 +1,8 @@
+{
+  "routers": {
+    "820-Mikrotik":  { "host": "10.11.12.2", "port": 443 },
+    "OSTS-Mikrotik": { "channel": "long-term" },
+    "RTZR-Mikrotik": { "user": "fleet", "password": "per-router-override" },
+    "SP-swOS":       { "hide": true }
+  }
+}

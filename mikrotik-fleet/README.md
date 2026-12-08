@@ -1,0 +1,116 @@
+# mikrotik-fleet
+
+Dashboard for MikroTik devices: RouterOS version, latest available version, RouterBOARD firmware,
+reachability, uptime, CPU/RAM/disk, sensors and open Zabbix problems, with one-click RouterOS
+update, firmware upgrade and reboot.
+
+- **Status** comes from the **Zabbix API** (the "MikroTik ... by SNMP" templates already collect it).
+- **Latest RouterOS version** comes from MikroTik's upgrade feed
+  (`https://upgrade.mikrotik.com/routeros/NEWESTa7.<channel>`), cached for an hour.
+- **Update / Firmware / Reboot** buttons go straight to the router over the RouterOS REST API
+  (`www-ssl`) as a limited `fleet` user, at the address of the Zabbix SNMP interface
+  (usually the tunnel address) unless `routers.json` overrides it.
+
+Runs as one Podman container, published on host port `FLEET_HOST_PORT` (default 8090).
+
+## Columns
+
+| Column    | Source (Zabbix item key)                                                     |
+|-----------|------------------------------------------------------------------------------|
+| Device    | Zabbix host name (links to its problems in Zabbix), `system.name`, address   |
+| Model     | `system.hw.model`, `system.hw.serialnumber`                                  |
+| Version   | `system.sw.os[mtxrLicVersion.0]` (SwOS: parsed from `system.descr`)          |
+| Latest    | MikroTik upgrade feed for the host's channel; orange when newer              |
+| Firmware  | `system.hw.firmware`; orange when older than the RouterOS version            |
+| Reach     | `icmpping`, `icmppingsec`, `zabbix[host,snmp,available]`                     |
+| Uptime    | `system.net.uptime`                                                          |
+| Load      | average `system.cpu.util[*]`, `vm.memory.util`, highest `vfs.fs.pused[*]`    |
+| Sensors   | every `sensor.*` item (temperature, voltage, PSU, fans)                      |
+| Problems  | triggers in PROBLEM state for the host, colored by severity                  |
+
+Which hosts are shown: every enabled host linked to a template whose name contains
+`ZABBIX_TEMPLATE_MATCH` (default `mikrotik`), or the hosts in `ZABBIX_HOST_GROUPS` if set.
+SwOS switches are shown with their SwOS version; their buttons are disabled (SwOS has no REST API).
+CHR has no RouterBOARD firmware, so its Firmware column shows n/a.
+
+## Actions
+
+Every action asks for confirmation first. Select several rows to act on all of them at once.
+
+- **Update**: `/system/package/update/check-for-updates`, then `/system/package/update/install`.
+  The router downloads the newest version for its own channel and reboots to install it.
+- **Firmware**: `/system/routerboard/upgrade`, then `/system/reboot`. Do this after the RouterOS
+  update once Zabbix shows the new version (firmware turns orange).
+- **Reboot**: `/system/reboot`.
+
+Zabbix only shows the new versions after its next poll of the device, so the columns can lag a
+few minutes behind an action.
+
+## Files
+
+| File                    | In git | Purpose                                                   |
+|-------------------------|--------|-----------------------------------------------------------|
+| `compose.yaml`          | yes    | Builds and runs the container                             |
+| `Dockerfile`            | yes    | Python 3.13 + Flask + gunicorn                            |
+| `app/`                  | yes    | Application                                               |
+| `.env.example`          | yes    | Template for `.env` (every setting is explained there)    |
+| `routers.example.json`  | yes    | Template for `routers.json`                               |
+| `.env`                  | no     | Port, Zabbix URL and token, router password, login        |
+| `routers.json`          | no     | Per-host overrides, keyed by Zabbix host name. Must exist; `{}` is fine |
+
+### routers.json
+
+```json
+{
+  "routers": {
+    "820-Mikrotik":  { "host": "10.11.12.2", "port": 443 },
+    "OSTS-Mikrotik": { "channel": "long-term" },
+    "SP-swOS":       { "hide": true }
+  }
+}
+```
+
+Keys per host, all optional: `host` (address for the buttons), `port`, `user`, `password`,
+`verify_tls`, `channel` (stable / long-term / testing), `actions: false` (disable buttons),
+`hide: true` (leave off the dashboard). Read on every refresh, so no restart needed.
+
+## Zabbix API token
+
+1. Zabbix: **Users > User groups**: create `fleet-dashboard` with **Read** permission on the host
+   groups that hold your MikroTik hosts.
+2. **Users > Users**: create user `fleet-dashboard` in that group, role **User role**.
+3. **Users > API tokens > Create API token** for that user. Put it in `ZABBIX_TOKEN`.
+
+## Router setup (on each RouterOS device, for the buttons)
+
+```
+/user group add name=fleet policy=read,write,reboot,rest-api,api comment="mikrotik-fleet"
+/user add name=fleet group=fleet address=10.100.7.5/32 password="CHANGE-ME"
+
+/certificate add name=fleet-https common-name=fleet-https days-valid=3650 \
+    key-usage=digital-signature,key-encipherment,tls-server
+/certificate sign fleet-https
+/ip service set www-ssl certificate=fleet-https address=10.100.7.5/32 disabled=no
+```
+
+If **Update** reports `not enough permissions`, add `policy`:
+`/user group set fleet policy=read,write,reboot,policy,rest-api,api`.
+If the input chain drops by default, allow TCP 443 from 10.100.7.5 above that rule, on the
+tunnel interface too.
+
+## Deploy (on podman, as root)
+
+```
+cd /root/podman/mikrotik-fleet
+cp .env.example .env && vi .env
+cp routers.example.json routers.json && vi routers.json      # or: echo '{}' > routers.json
+ss -ltnp | grep ':8090 '                                       # must print nothing
+BUILDAH_FORMAT=docker podman compose up -d --build
+podman logs -f mikrotik-fleet
+```
+
+Open `http://10.100.7.5:8090/`. If firewalld is on:
+`firewall-cmd --add-port=8090/tcp --permanent && firewall-cmd --reload`.
+
+`BUILDAH_FORMAT=docker` keeps the Dockerfile `HEALTHCHECK` (the OCI format drops it).
+The container needs outbound HTTPS to the Zabbix server and to upgrade.mikrotik.com.
