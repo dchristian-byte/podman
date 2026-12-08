@@ -5,35 +5,76 @@
 <title>MikroTik Fleet</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-  body { font-family: system-ui, sans-serif; margin: 1.5rem; color: #1d2330; background: #f6f7f9; }
+  :root {
+    color-scheme: light;
+    --bg: #f6f7f9; --fg: #1d2330; --sub: #5b6475; --muted: #8b93a3;
+    --card: #fff; --head: #eef1f6; --line: #eceef2; --shadow: 0 1px 2px rgba(0,0,0,.06);
+    --btn-border: #c4cad6; --btn-hover: #eef1f6; --link: #1f5fbf;
+    --ok: #1c7c3a; --up: #b06400; --warn: #8a5300; --warn-border: #d08a1e; --danger: #a12d28; --danger-border: #c2413b;
+    --s1: #e7eefc; --s2: #fff3c4; --s3: #ffd9a8; --s4: #ffb3a8; --s5: #e45959; --s-fg: inherit;
+    --banner-bg: #fde8e6; --banner-fg: #8a1c14;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #14171c; --fg: #e4e7ec; --sub: #a3abb9; --muted: #7d8696;
+    --card: #1d2128; --head: #262b34; --line: #2c313a; --shadow: 0 1px 2px rgba(0,0,0,.5);
+    --btn-border: #3a404b; --btn-hover: #2a3039; --link: #7fb0ff;
+    --ok: #5cc97b; --up: #f0a547; --warn: #f0b45a; --warn-border: #a8701f; --danger: #ff8a80; --danger-border: #b5463f;
+    --s1: #2a3550; --s2: #4a4220; --s3: #5a3d1c; --s4: #5e2a25; --s5: #b83a3a; --s-fg: #f1f1f1;
+    --banner-bg: #4a1f1c; --banner-fg: #ffc9c3;
+  }
+  body { font-family: system-ui, sans-serif; margin: 1.5rem; color: var(--fg); background: var(--bg); }
   h1 { font-size: 1.4rem; margin: 0 0 .25rem; }
-  .sub { color: #5b6475; margin-bottom: 1rem; font-size: .9rem; }
+  .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+  .sub { color: var(--sub); margin-bottom: 1rem; font-size: .9rem; }
   .bar { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-bottom: 1rem; }
   .tiles { display: flex; gap: .75rem; flex-wrap: wrap; margin-bottom: 1rem; }
-  .tile { background: #fff; border-radius: 8px; padding: .6rem 1rem; box-shadow: 0 1px 2px rgba(0,0,0,.06); min-width: 8rem; }
+  .tile { background: var(--card); border-radius: 8px; padding: .6rem 1rem; box-shadow: var(--shadow); min-width: 8rem; }
   .tile b { display: block; font-size: 1.4rem; }
-  .tile span { color: #5b6475; font-size: .8rem; }
-  button { border: 1px solid #c4cad6; background: #fff; border-radius: 6px; padding: .35rem .7rem; cursor: pointer; font-size: .82rem; }
-  button:hover { background: #eef1f6; }
-  button.warn { border-color: #d08a1e; color: #8a5300; }
-  button.danger { border-color: #c2413b; color: #a12d28; }
+  .tile span { color: var(--sub); font-size: .8rem; }
+  button { border: 1px solid var(--btn-border); background: var(--card); color: var(--fg); border-radius: 6px; padding: .35rem .7rem; cursor: pointer; font-size: .82rem; }
+  button:hover { background: var(--btn-hover); }
+  button.warn { border-color: var(--warn-border); color: var(--warn); }
+  button.danger { border-color: var(--danger-border); color: var(--danger); }
   button:disabled { opacity: .4; cursor: default; }
-  table { border-collapse: collapse; width: 100%; background: #fff; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
-  th, td { padding: .5rem .6rem; text-align: left; border-bottom: 1px solid #eceef2; font-size: .84rem; vertical-align: top; }
-  th { background: #eef1f6; font-weight: 600; }
-  a { color: #1f5fbf; text-decoration: none; }
-  .ok { color: #1c7c3a; }
-  .up { color: #b06400; font-weight: 600; }
-  .muted { color: #8b93a3; font-size: .76rem; }
+  table { border-collapse: collapse; width: 100%; background: var(--card); border-radius: 8px; overflow: hidden; box-shadow: var(--shadow); }
+  th, td { padding: .5rem .6rem; text-align: left; border-bottom: 1px solid var(--line); font-size: .84rem; vertical-align: top; }
+  th { background: var(--head); font-weight: 600; }
+  a { color: var(--link); text-decoration: none; }
+  .ok { color: var(--ok); }
+  .up { color: var(--up); font-weight: 600; }
+  .muted { color: var(--muted); font-size: .76rem; }
   .dot { display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; margin-right: .3rem; }
-  .sev { display: inline-block; border-radius: 4px; padding: 0 .3rem; font-size: .74rem; margin: 1px 0; }
-  .s0,.s1 { background: #e7eefc; } .s2 { background: #fff3c4; } .s3 { background: #ffd9a8; } .s4 { background: #ffb3a8; } .s5 { background: #e45959; color: #fff; }
+  .sev { display: inline-block; border-radius: 4px; padding: 0 .3rem; font-size: .74rem; margin: 1px 0; color: var(--s-fg); }
+  .s0,.s1 { background: var(--s1); } .s2 { background: var(--s2); } .s3 { background: var(--s3); } .s4 { background: var(--s4); } .s5 { background: var(--s5); color: #fff; }
   td.actions { white-space: nowrap; }
-  #banner { display: none; background: #fde8e6; color: #8a1c14; padding: .5rem .8rem; border-radius: 6px; margin-bottom: 1rem; }
+  #banner { display: none; background: var(--banner-bg); color: var(--banner-fg); padding: .5rem .8rem; border-radius: 6px; margin-bottom: 1rem; }
 </style>
+<script>
+  // Theme: "auto" follows the OS setting; "light"/"dark" are remembered in this browser.
+  const THEMES = ["auto", "light", "dark"];
+  const mq = matchMedia("(prefers-color-scheme: dark)");
+  function applyTheme() {
+    const pref = localStorage.getItem("theme") || "auto";
+    const dark = pref === "dark" || (pref === "auto" && mq.matches);
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    const b = document.getElementById("theme");
+    if (b) b.textContent = "Theme: " + pref[0].toUpperCase() + pref.slice(1);
+  }
+  function cycleTheme() {
+    const pref = localStorage.getItem("theme") || "auto";
+    localStorage.setItem("theme", THEMES[(THEMES.indexOf(pref) + 1) % THEMES.length]);
+    applyTheme();
+  }
+  mq.addEventListener("change", applyTheme);
+  applyTheme();
+</script>
 </head>
 <body>
+<div class="top">
 <h1>MikroTik Fleet</h1>
+<button id="theme" onclick="cycleTheme()" title="Auto follows your OS setting"></button>
+</div>
 <div class="sub">Status from Zabbix, latest version from MikroTik. Refreshes every {{ refresh }}s. <span id="updated"></span></div>
 <div id="banner"></div>
 <div class="tiles" id="tiles"></div>
@@ -123,7 +164,7 @@ async function act(action, hosts) {
 }
 const one = (h, a) => act(a, [h]);
 const bulk = a => act(a, [...document.querySelectorAll(".sel:checked")].map(x => x.value));
-load(); setInterval(load, 15000);
+applyTheme(); load(); setInterval(load, 15000);
 </script>
 </body>
 </html>
