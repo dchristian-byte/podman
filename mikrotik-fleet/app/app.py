@@ -394,6 +394,21 @@ def _host_dir(host):
     return d
 
 
+def _local_name(host, base):
+    """Name a backup by its router: fleet-20261208-1855-pre-update.backup becomes
+    820-Mikrotik_fleet-20261208-1855-pre-update.backup, so a downloaded file says where it came from."""
+    return base if base.startswith(host + "_") else f"{host}_{base}"
+
+
+def _rename_old_backups(host, d):
+    """One-time rename of backups saved before 1.5.0 (no router name in front)."""
+    for f in os.listdir(d):
+        if f.startswith("fleet-") and f.endswith((".backup", ".rsc")):
+            new = _local_name(host, f)
+            if not os.path.exists(os.path.join(d, new)):
+                os.replace(os.path.join(d, f), os.path.join(d, new))
+
+
 def pull_backups(row):
     """Copy fleet-* backup files off the router, then delete them there. Returns names copied."""
     ov = load_overrides().get(row["host"], {})
@@ -414,11 +429,12 @@ def pull_backups(row):
             base = posixpath.basename(f["name"])
             if not SAFE_NAME.match(base):
                 continue
-            tmp = os.path.join(dest, "." + base + ".part")
+            local = _local_name(row["host"], base)
+            tmp = os.path.join(dest, "." + local + ".part")
             sftp.get(f["name"], tmp)
-            os.replace(tmp, os.path.join(dest, base))
+            os.replace(tmp, os.path.join(dest, local))
             api.delete(f"/file/{f['.id']}")
-            copied.append(base)
+            copied.append(local)
     finally:
         t.close()
     prune_backups(row["host"])
@@ -440,6 +456,7 @@ def list_backups(host):
     d = os.path.join(BACKUP_DIR, host)
     if not SAFE_NAME.match(host) or not os.path.isdir(d):
         return []
+    _rename_old_backups(host, d)
     sets = {}
     for f in os.listdir(d):
         if f.startswith(".") or not f.endswith((".backup", ".rsc")):
@@ -465,9 +482,9 @@ def make_backup(row, reason):
     api.post("/export", {"file": name}, timeout=60)
     time.sleep(2)
     copied = pull_backups(row)
-    if not any(c.startswith(name) and c.endswith(".backup") for c in copied):
+    if not any(c == _local_name(row["host"], name + ".backup") for c in copied):
         raise RuntimeError("backup was saved on the router but could not be copied off it")
-    return name
+    return _local_name(row["host"], name)
 
 
 def do_action(row, action):
