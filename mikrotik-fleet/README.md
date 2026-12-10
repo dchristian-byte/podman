@@ -19,9 +19,9 @@ Runs as one Podman container, published on host port `FLEET_HOST_PORT` (default 
 |-----------|------------------------------------------------------------------------------|
 | Device    | Zabbix host name (links to its problems in Zabbix), `system.name`, address   |
 | Model     | `system.hw.model`, `system.hw.serialnumber`                                  |
-| Version   | `system.sw.os[mtxrLicVersion.0]` (SwOS: parsed from `system.descr`)          |
-| Latest    | MikroTik upgrade feed for the host's channel; orange when newer              |
-| Firmware  | `system.hw.firmware`; orange when older than the RouterOS version            |
+| Version   | Router's own `installed-version` (REST, every 5 min); Zabbix `system.sw.os` until then (SwOS: `system.descr`) |
+| Latest    | MikroTik upgrade feed for the router's own update channel (or `channel` in routers.json); orange when newer |
+| Firmware  | Router's `current-firmware`, orange when older than its `upgrade-firmware` (Zabbix `system.hw.firmware` until read) |
 | Reach     | `icmpping`, `icmppingsec`, `zabbix[host,snmp,available]`                     |
 | Uptime    | `system.net.uptime`                                                          |
 | Load      | average `system.cpu.util[*]`, `vm.memory.util`, highest `vfs.fs.pused[*]`    |
@@ -59,7 +59,8 @@ the latest backup with download links, and **all N** lists every kept set. `BACK
 then need that password to restore. A backup may take up to `BACKUP_WAIT_SECONDS` (default 600)
 on the router; routers with large address lists export slowly.
 
-**Update** sets the router's update channel to the one the dashboard compares against, checks,
+**Update** uses the router's own update channel (or switches it to the `channel` set for that
+router in `routers.json`), checks,
 and installs only if the router itself sees a newer version. It then watches the download until
 the router reboots (`UPDATE_WAIT_SECONDS`, default 300) and shows the router's own error if the
 download fails.
@@ -112,7 +113,7 @@ few minutes behind an action.
 ```
 
 Keys per host, all optional: `host` (address for the buttons), `port`, `user`, `password`,
-`verify_tls`, `channel` (stable / long-term / testing), `actions: false` (disable buttons),
+`verify_tls`, `channel` (stable / long-term / testing; default is the router's own channel, and Update switches the router to it), `actions: false` (disable buttons),
 `hide: true` (leave off the dashboard). Read on every refresh, so no restart needed.
 
 ## Zabbix API token

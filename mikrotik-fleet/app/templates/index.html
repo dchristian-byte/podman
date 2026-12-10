@@ -141,7 +141,7 @@ function row(r) {
     : r.update_available ? `<span class="up">${esc(r.latest_version)}</span>`
     : r.latest_version ? `<span class="ok">${esc(r.latest_version)}</span>` : `<span class="muted">unknown</span>`;
   const fw = !r.firmware ? `<span class="muted">n/a</span>`
-    : r.firmware_upgrade_available ? `<span class="up">${esc(r.firmware)} → ${esc(r.version)}</span>`
+    : r.firmware_upgrade_available ? `<span class="up">${esc(r.firmware)} → ${esc(r.firmware_target || r.version)}</span>`
     : `<span class="ok">${esc(r.firmware)}</span>`;
   const color = r.ping === false || r.snmp === "down" ? "#d0342c" : r.ping || r.snmp === "up" ? "#2aa04a" : "#b8bec9";
   const reach = `<span class="dot" style="background:${color}"></span>${r.ping === false ? "no ping" : r.rtt_ms != null ? r.rtt_ms + " ms" : ""}

@@ -3,6 +3,19 @@
 Version numbers are in `VERSION`. Bump it in every change:
 third number for fixes, second for new features, first for big breaking changes.
 
+## 1.6.2
+- Fix: a router could show "update available" while it was up to date (seen on SP-Mikrotik).
+  Every router was compared against the stable feed (`ROUTEROS_CHANNEL`) unless routers.json
+  said otherwise, so a router on long-term was flagged for the newer stable release.
+  The dashboard now reads each router's own update channel, installed version and firmware over
+  REST every 5 minutes and uses those; Zabbix values are only used until the first read.
+  `channel` in routers.json still overrides.
+- Firmware is flagged against the router's own `upgrade-firmware` instead of the RouterOS version.
+  This also brings back the Firmware button where Zabbix's stale RouterOS version matched the
+  old firmware and hid the upgrade.
+- Update only switches the router's channel when routers.json sets one for it.
+- Version strings with extra text (e.g. `7.20.6 (long-term)`) are compared by their number.
+
 ## 1.6.1
 - Fix: Update (and Back up) failed on routers with a slow export, e.g. RTZR with its big geo
   and FireHOL address lists: "backup failed ... Read timed out (read timeout=60)". The backup

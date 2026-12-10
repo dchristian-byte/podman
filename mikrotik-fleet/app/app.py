@@ -65,6 +65,7 @@ _rows = []  # last snapshot
 _meta = {"updated": None, "error": None}
 _actions = {}  # zabbix host name -> last action text
 _latest_cache = {}  # channel -> (fetched_at, version)
+_router_info = {}  # zabbix host name -> what the router itself reports (channel, versions)
 
 SEVERITY = ["Not classified", "Information", "Warning", "Average", "High", "Disaster"]
 
@@ -91,8 +92,8 @@ def require_auth(fn):
 
 
 def vtuple(v):
-    """'7.25.2' -> (7, 25, 2). None for anything that is not plain dotted numbers."""
-    m = re.match(r"^\s*(\d+(?:\.\d+)*)\s*$", v or "")
+    """'7.25.2' -> (7, 25, 2); '7.20.6 (long-term)' -> (7, 20, 6). None if there is no version."""
+    m = re.search(r"(\d+(?:\.\d+)+)", v or "")
     return tuple(int(x) for x in m.group(1).split(".")) if m else None
 
 
@@ -257,7 +258,14 @@ def build_row(h, items, problems, ov):
     model = re.sub(r"\s+(SwOS\s+)?v?\d+(\.\d+)+\S*$", "", model)
 
     firmware = None if swos else val("system.hw.firmware")
-    channel = ov.get("channel", DEFAULT_CHANNEL)
+    # The router's own answer (read every SCHED_REFRESH_SECONDS) beats Zabbix, whose items can be
+    # hours old, and its update channel beats the global default: comparing a long-term router
+    # against the stable feed showed "update available" on a router that was up to date.
+    info = {} if swos else _router_info.get(h["host"], {})
+    os_version = info.get("installed") or os_version
+    firmware = info.get("firmware") or firmware
+    channel = ov.get("channel") or info.get("channel") or DEFAULT_CHANNEL
+    fw_target = info.get("upgrade_firmware") or os_version
     latest = None if swos else latest_version(channel)
 
     cpu = [float(i["lastvalue"]) for i in vals("system.cpu.util")]
@@ -286,7 +294,8 @@ def build_row(h, items, problems, ov):
         "latest_version": latest,
         "update_available": bool(latest and os_version and newer(latest, os_version)),
         "firmware": firmware,
-        "firmware_upgrade_available": bool(firmware and os_version and newer(os_version, firmware)),
+        "firmware_upgrade_available": bool(firmware and fw_target and newer(fw_target, firmware)),
+        "firmware_target": fw_target,
         "uptime": fmt_uptime(val("system.net.uptime") or val("system.hw.uptime")),
         "cpu": round(sum(cpu) / len(cpu)) if cpu else None,
         "mem": round(float(mem)) if mem else None,
@@ -535,7 +544,7 @@ def do_update(api, row):
     background job on the router so a slow download is not cut off with the HTTP request."""
     st = _pkg_update(api, settle=0)
     note = ""
-    want = row.get("channel")
+    want = load_overrides().get(row["host"], {}).get("channel")  # only a deliberate override
     if want and st.get("channel") and st["channel"] != want:
         api.post("/system/package/update/set", {"channel": want})
         note = f"; router channel changed from {st['channel']} to {want}"
@@ -630,8 +639,27 @@ def read_schedule(row):
     return out
 
 
+def read_router_info(row):
+    """Channel, installed RouterOS and firmware as the router reports them (no update check)."""
+    info = {}
+    try:
+        api = _router_for(row)
+        pu = api.get("/system/package/update") or {}
+        info.update(channel=pu.get("channel"), installed=pu.get("installed-version"))
+        try:
+            rb = api.get("/system/routerboard") or {}
+            info.update(firmware=rb.get("current-firmware"), upgrade_firmware=rb.get("upgrade-firmware"))
+        except Exception:
+            pass  # CHR and x86 have no routerboard
+    except Exception as e:
+        app.logger.warning("router info for %s failed: %s", row["host"], e)
+        return
+    _router_info[row["host"]] = {k: v for k, v in info.items() if v}
+
+
 def _read_and_collect(row):
     read_schedule(row)
+    read_router_info(row)
     if row["host"] in _busy:  # a backup is still being written there
         return
     try:
@@ -646,6 +674,8 @@ def refresh_schedules(rows=None):
             rows = [r for r in _rows if r["actions"]]
     with ThreadPoolExecutor(max_workers=8) as ex:
         list(ex.map(_read_and_collect, rows))
+    if rows:
+        refresh()  # show what the routers reported now, not at the next Zabbix read
 
 
 def _sched_background():
