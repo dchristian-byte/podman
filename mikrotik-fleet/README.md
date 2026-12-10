@@ -56,7 +56,13 @@ save flash space. On podman each file gets the router's name in front, for examp
 `820-Mikrotik_fleet-20261208-185500-pre-update.backup`. Backups made by scheduled jobs are collected within 5 minutes. Each row shows
 the latest backup with download links, and **all N** lists every kept set. `BACKUP_KEEP` (default
 20) sets how many are kept per device. Set `BACKUP_PASSWORD` to encrypt the `.backup` files; you
-then need that password to restore.
+then need that password to restore. A backup may take up to `BACKUP_WAIT_SECONDS` (default 600)
+on the router; routers with large address lists export slowly.
+
+**Update** sets the router's update channel to the one the dashboard compares against, checks,
+and installs only if the router itself sees a newer version. It then watches the download until
+the router reboots (`UPDATE_WAIT_SECONDS`, default 300) and shows the router's own error if the
+download fails.
 
 To restore: upload the `.backup` to the router (Winbox, Files) and run
 `/system backup load name=<file>`, or paste the `.rsc` into a terminal.

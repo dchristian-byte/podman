@@ -3,6 +3,20 @@
 Version numbers are in `VERSION`. Bump it in every change:
 third number for fixes, second for new features, first for big breaking changes.
 
+## 1.6.1
+- Fix: Update (and Back up) failed on routers with a slow export, e.g. RTZR with its big geo
+  and FireHOL address lists: "backup failed ... Read timed out (read timeout=60)". The backup
+  and export now run as a background job on the router and the dashboard waits for the files
+  (up to `BACKUP_WAIT_SECONDS`, default 600) instead of one 60-second REST call. The 5-minute
+  background copy leaves a router alone while its backup is being written.
+- Update now checks the router's answer at each step instead of reporting "sent" regardless:
+  it sets the router's update channel to the dashboard's channel if they differ, reports
+  "nothing to install" if the router's own check finds no newer version, runs the install as a
+  background job (a slow download is no longer cut off) and watches it until the router
+  reboots (`UPDATE_WAIT_SECONDS`, default 300), reporting any download error.
+- The row shows "running" while an action is in progress, and the page shows an error instead
+  of freezing on "Sending…" if the request fails.
+
 ## 1.6.0
 - The dashboard is served over **HTTPS** (same port, `https://10.100.7.5:8090/`). Chrome and Edge
   flagged backup downloads as "insecure download" because they came over plain HTTP; the login

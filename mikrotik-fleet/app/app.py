@@ -472,19 +472,103 @@ def list_backups(host):
     return sorted(out, key=lambda b: b["time"], reverse=True)
 
 
+BACKUP_WAIT = int(env("BACKUP_WAIT_SECONDS", "600"))  # how long a backup + export may take
+_busy = set()  # hosts with a backup being written: the background copy leaves them alone
+
+
+def _wait_for_files(api, names, wait):
+    """Wait until every file in names exists on the router and its size has stopped changing."""
+    end, last = time.time() + wait, None
+    while time.time() < end:
+        time.sleep(3)
+        sizes = {posixpath.basename(f.get("name", "")): f.get("size")
+                 for f in (api.get("/file") or [])}
+        now = tuple(sizes.get(n) for n in names)
+        if None not in now and now == last:
+            return
+        last = now
+    missing = [n for n, sz in zip(names, last or [None] * len(names)) if sz is None]
+    raise RuntimeError(f"router did not finish the backup within {wait}s"
+                       + (f" (missing: {', '.join(missing)})" if missing else ""))
+
+
 def make_backup(row, reason):
-    """Save a backup + export on the router and copy both here. Raises if anything fails."""
+    """Save a backup + export on the router and copy both here. Raises if anything fails.
+
+    Both run as a background job on the router (/execute), not as REST commands: RouterOS ends a
+    REST command after about 60 s, and an export of a router with big address lists (RTZR's geo and
+    FireHOL lists) takes longer than that on a small CPU."""
     api = RouterOS(row["address"], load_overrides().get(row["host"], {}))
     name = f"fleet-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{reason}"
-    body = {"name": name}
-    body.update({"password": BACKUP_PASSWORD} if BACKUP_PASSWORD else {"dont-encrypt": "yes"})
-    api.post("/system/backup/save", body, timeout=60)
-    api.post("/export", {"file": name}, timeout=60)
-    time.sleep(2)
-    copied = pull_backups(row)
+    _busy.add(row["host"])
+    try:
+        api.post("/execute", {"script": f"/system backup save name={name} {_backup_args()}; "
+                                        f"/export file={name}"}, timeout=30)
+        _wait_for_files(api, [name + ".backup", name + ".rsc"], BACKUP_WAIT)
+        copied = pull_backups(row)
+    finally:
+        _busy.discard(row["host"])
     if not any(c == _local_name(row["host"], name + ".backup") for c in copied):
         raise RuntimeError("backup was saved on the router but could not be copied off it")
     return _local_name(row["host"], name)
+
+
+UPDATE_WAIT = int(env("UPDATE_WAIT_SECONDS", "300"))  # how long to watch the download
+
+
+def _pkg_update(api, settle=30):
+    """/system/package/update, after any running check has finished."""
+    st = api.get("/system/package/update") or {}
+    end = time.time() + settle
+    while "finding out" in (st.get("status") or "").lower() and time.time() < end:
+        time.sleep(2)
+        st = api.get("/system/package/update") or {}
+    return st
+
+
+def do_update(api, row):
+    """Check, download and install the newest RouterOS on the dashboard's channel.
+
+    Before 1.6.1 this posted check-for-updates and install and reported "sent" whatever the
+    router answered, so a router on another channel, a failed check or a failed download looked
+    like success. Now the router's own answer is checked at each step, and the install runs as a
+    background job on the router so a slow download is not cut off with the HTTP request."""
+    st = _pkg_update(api, settle=0)
+    note = ""
+    want = row.get("channel")
+    if want and st.get("channel") and st["channel"] != want:
+        api.post("/system/package/update/set", {"channel": want})
+        note = f"; router channel changed from {st['channel']} to {want}"
+    api.post("/system/package/update/check-for-updates", timeout=60)
+    st = _pkg_update(api)
+    installed, latest = st.get("installed-version"), st.get("latest-version")
+    status, channel = st.get("status") or "no status", st.get("channel") or want
+    if not latest or not installed or not newer(latest, installed):
+        raise RuntimeError(f"router found nothing to install on channel {channel}: {status} "
+                           f"(installed {installed or '?'}, latest {latest or '?'}){note}")
+    label = f"RouterOS update {installed} -> {latest}"
+    api.post("/execute", {"script": "/system package update install"}, timeout=30)
+    end, last = time.time() + UPDATE_WAIT, status
+    while time.time() < end:
+        time.sleep(5)
+        try:
+            st = api.get("/system/package/update") or {}
+        except (requests.ConnectionError, requests.Timeout):
+            return f"{label}: downloaded, router is rebooting to install{note}"
+        except RuntimeError as e:
+            if "Session closed" in str(e):
+                return f"{label}: downloaded, router is rebooting to install{note}"
+            raise
+        last = st.get("status") or last
+        low = last.lower()
+        if "rebooting" in low:
+            return f"{label}: {last}{note}"
+        if "please reboot" in low:
+            return _fire(api, "/system/reboot", f"{label}: downloaded, reboot") + note
+        if any(w in low for w in ("error", "fail", "not enough", "could not", "unable")):
+            raise RuntimeError(f"{label}: router reported: {last}{note}")
+    raise RuntimeError(f"{label}: router did not reboot within {UPDATE_WAIT}s, "
+                       f"last router status: {last}{note}")
 
 
 def do_action(row, action):
@@ -497,9 +581,7 @@ def do_action(row, action):
     if action == "reboot":
         return _fire(api, "/system/reboot", "reboot")
     if action == "update":
-        # The router checks its own channel, downloads the new version and reboots to install it.
-        api.post("/system/package/update/check-for-updates", timeout=60)
-        return _fire(api, "/system/package/update/install", "RouterOS update")
+        return do_update(api, row)
     if action == "firmware":
         api.post("/system/routerboard/upgrade")
         return _fire(api, "/system/reboot", "firmware upgrade + reboot")
@@ -550,6 +632,8 @@ def read_schedule(row):
 
 def _read_and_collect(row):
     read_schedule(row)
+    if row["host"] in _busy:  # a backup is still being written there
+        return
     try:
         pull_backups(row)
     except Exception as e:
@@ -632,6 +716,7 @@ def api_action(action):
             return n, "error: unknown host"
         if not row["actions"]:
             return n, "error: actions disabled for this device"
+        _actions[n] = f"{_now()} {action} running (backup first, this can take a few minutes)…"
         try:
             return n, do_action(row, action)
         except Exception as e:
