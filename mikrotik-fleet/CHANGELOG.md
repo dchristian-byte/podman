@@ -3,6 +3,17 @@
 Version numbers are in `VERSION`. Bump it in every change:
 third number for fixes, second for new features, first for big breaking changes.
 
+## 1.7.0
+- Disk check before every backup (manual, before update, before firmware): the router needs
+  about 1.5x its last backup free (at least `BACKUP_MIN_FREE_MB`, default 2 MB), plus
+  `UPDATE_MIN_FREE_MB` (default 20 MB) before an update for the RouterOS download; podman needs
+  `LOCAL_MIN_FREE_MB` (default 200 MB). If not, nothing is started and the row says how much is
+  free and how much is needed.
+- Manual backups (Back up, Back up selected) are also saved on the PC you click from. In Chrome or
+  Edge, pick a folder once with **Backup folder…** (e.g. `G:\My Drive\OSTS\Claude\Mikrotik`): files
+  go to `<folder>\backups\<device>\`, and the browser remembers the folder. Without a folder, or
+  in other browsers, the two files download normally.
+
 ## 1.6.2
 - Fix: a router could show "update available" while it was up to date (seen on SP-Mikrotik).
   Every router was compared against the stable feed (`ROUTEROS_CHANNEL`) unless routers.json
