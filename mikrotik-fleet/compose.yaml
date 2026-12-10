@@ -13,3 +13,4 @@ services:
     volumes:
       - ./routers.json:/app/routers.json:ro,Z
       - ./backups:/app/backups:Z
+      - ./certs:/app/certs:ro,Z

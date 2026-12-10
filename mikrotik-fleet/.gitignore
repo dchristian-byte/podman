@@ -2,3 +2,5 @@
 routers.json
 __pycache__/
 backups/
+certs/
+ca/

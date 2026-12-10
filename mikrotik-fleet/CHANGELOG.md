@@ -3,6 +3,16 @@
 Version numbers are in `VERSION`. Bump it in every change:
 third number for fixes, second for new features, first for big breaking changes.
 
+## 1.6.0
+- The dashboard is served over **HTTPS** (same port, `https://10.100.7.5:8090/`). Chrome and Edge
+  flagged backup downloads as "insecure download" because they came over plain HTTP; the login
+  password also no longer crosses the network in clear text.
+- `deploy.sh` runs the new `make-cert.sh`: it makes a private CA once and a server certificate
+  signed by it, renewed automatically. Import the CA once on each PC (download it from `/ca.crt`).
+  Or drop in a certificate from your own CA. See "HTTPS" in the README.
+- Backup downloads are sent with an exact Content-Type (`.backup` binary, `.rsc` text), `nosniff`
+  and `no-store`.
+
 ## 1.5.0
 - Backup files now start with the router's name, e.g.
   `820-Mikrotik_fleet-20261208-185500-pre-update.backup`, so a downloaded file shows where it

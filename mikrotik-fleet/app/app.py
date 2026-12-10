@@ -732,7 +732,23 @@ def api_backup():
 def download_backup(host, filename):
     if not SAFE_NAME.match(host) or not SAFE_NAME.match(filename) or filename.startswith("."):
         abort(404)
-    return send_from_directory(os.path.join(BACKUP_DIR, host), filename, as_attachment=True)
+    # Say exactly what the file is, so browsers neither guess nor sniff it.
+    mimetype = "text/plain" if filename.endswith(".rsc") else "application/octet-stream"
+    resp = send_from_directory(os.path.join(BACKUP_DIR, host), filename, as_attachment=True,
+                               mimetype=mimetype)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.get("/ca.crt")
+def ca_cert():
+    """The private CA that signed this dashboard's HTTPS certificate (public, no login needed),
+    for importing into Trusted Root Certification Authorities on Windows PCs."""
+    cert_dir = os.path.dirname(env("TLS_CERT", "/app/certs/tls.crt"))
+    return send_from_directory(cert_dir, "ca.crt", as_attachment=True,
+                               mimetype="application/x-x509-ca-cert",
+                               download_name="mikrotik-fleet-ca.crt")
 
 
 @app.get("/version")
