@@ -67,6 +67,13 @@ and installs only if the router itself sees a newer version. It then watches the
 the router reboots (`UPDATE_WAIT_SECONDS`, default 300) and shows the router's own error if the
 download fails.
 
+**Save backups on your PC:** in Chrome or Edge click **Backup folder…** once and pick a folder,
+e.g. `G:\My Drive\OSTS\Claude\Mikrotik`. Every **Back up** you click then also writes its
+`.backup` and `.rsc` into `<folder>\backups\<device>\` (Google Drive syncs it from there). The
+browser may ask once to allow editing that folder; choose "Allow on every visit". Without a
+folder the files download to your Downloads folder. Backups taken before updates or by scheduled
+jobs stay on podman only; download them from the row.
+
 To restore: upload the `.backup` to the router (Winbox, Files) and run
 `/system backup load name=<file>`, or paste the `.rsc` into a terminal.
 

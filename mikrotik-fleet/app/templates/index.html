@@ -92,6 +92,8 @@
   <button class="danger" onclick="bulk('reboot')">Reboot selected</button>
   <button onclick="openSchedule(selected())">Schedule selected…</button>
   <button onclick="backup(selected())">Back up selected</button>
+  <button onclick="pickFolder()" title="Pick a folder on this PC; each Back up saves its files there">Backup folder…</button>
+  <span id="folder" class="muted"></span>
   <span id="msg" class="muted"></span>
 </div>
 <table>
@@ -199,10 +201,79 @@ function showBackups(host) {
 }
 async function backup(hosts) {
   if (!hosts.length) { msg("Select at least one device."); return; }
+  const dir = await folderReady();  // ask for folder access now, while the click still counts
   msg("Backing up " + hosts.join(", ") + "…");
   const r = await fetch("api/backup", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({hosts})});
-  msg(Object.entries(await r.json()).map(([k, v]) => `${k}: ${v}`).join(" | "));
+  const res = await r.json();
+  const out = [];
+  for (const [host, text] of Object.entries(res)) {
+    let line = `${host}: ${text}`;
+    if (text.startsWith("backup saved: ")) {
+      const name = text.slice("backup saved: ".length);
+      try { line += " · " + await saveFiles(dir, host, [name + ".backup", name + ".rsc"]); }
+      catch (e) { line += ` · could not save to this PC: ${e.message}`; }
+    }
+    out.push(line);
+  }
+  msg(out.join(" | "));
   load();
+}
+
+// ---- Save each manual backup on this PC as well.
+// Chrome and Edge can write into a folder you pick once ("Backup folder…"), e.g.
+// G:\My Drive\OSTS\Claude\Mikrotik, into backups\<device>\. The folder is remembered in this
+// browser (IndexedDB). Other browsers, or no folder picked: the files download normally.
+const canPick = "showDirectoryPicker" in window;
+function kv(key, val) {
+  return new Promise((ok, no) => {
+    const o = indexedDB.open("mikrotik-fleet", 1);
+    o.onupgradeneeded = () => o.result.createObjectStore("kv");
+    o.onerror = () => no(o.error);
+    o.onsuccess = () => {
+      const st = o.result.transaction("kv", val === undefined ? "readonly" : "readwrite").objectStore("kv");
+      const rq = val === undefined ? st.get(key) : st.put(val, key);
+      rq.onsuccess = () => ok(rq.result); rq.onerror = () => no(rq.error);
+    };
+  });
+}
+async function showFolder() {
+  const d = canPick && await kv("dir").catch(() => null);
+  document.getElementById("folder").textContent = d ? `Backups also save to: ${d.name}\\backups` : "";
+}
+async function pickFolder() {
+  if (!canPick) { msg("This browser can't save into a folder. Use Chrome or Edge; backups download normally here."); return; }
+  try {
+    const d = await window.showDirectoryPicker({id: "fleet-backups", mode: "readwrite"});
+    await kv("dir", d);
+    msg(`Each Back up now also saves into ${d.name}\\backups\\<device>.`);
+  } catch (e) { if (e.name !== "AbortError") msg("Folder not set: " + e.message); }
+  showFolder();
+}
+async function folderReady() {
+  const d = canPick && await kv("dir").catch(() => null);
+  if (!d) return null;
+  let p = await d.queryPermission({mode: "readwrite"});
+  if (p !== "granted") p = await d.requestPermission({mode: "readwrite"}).catch(() => "denied");
+  return p === "granted" ? d : null;
+}
+async function saveFiles(dir, host, files) {
+  const url = f => `backups/${encodeURIComponent(host)}/${encodeURIComponent(f)}`;
+  if (dir) {
+    const sub = await (await dir.getDirectoryHandle("backups", {create: true})).getDirectoryHandle(host, {create: true});
+    for (const f of files) {
+      const r = await fetch(url(f));
+      if (!r.ok) throw new Error(`${f}: HTTP ${r.status}`);
+      const w = await (await sub.getFileHandle(f, {create: true})).createWritable();
+      await w.write(await r.blob()); await w.close();
+    }
+    return `saved to ${dir.name}\\backups\\${host}`;
+  }
+  for (const f of files) {
+    const a = Object.assign(document.createElement("a"), {href: url(f), download: f});
+    document.body.appendChild(a); a.click(); a.remove();
+    await new Promise(r => setTimeout(r, 400));
+  }
+  return "downloaded";
 }
 
 const selected = () => [...document.querySelectorAll(".sel:checked")].map(x => x.value);
@@ -274,7 +345,7 @@ async function act(action, hosts) {
 }
 const one = (h, a) => act(a, [h]);
 const bulk = a => act(a, selected());
-applyTheme(); load(); setInterval(load, 15000);
+applyTheme(); showFolder(); load(); setInterval(load, 15000);
 </script>
 </body>
 </html>
