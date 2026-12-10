@@ -88,6 +88,8 @@ few minutes behind an action.
 | `app/`                  | yes    | Application                                               |
 | `.env.example`          | yes    | Template for `.env` (every setting is explained there)    |
 | `routers.example.json`  | yes    | Template for `routers.json`                               |
+| `make-cert.sh`          | yes    | Makes the HTTPS certificate (run by `deploy.sh`)          |
+| `certs/`, `ca/`         | no     | HTTPS certificate and the private CA; see "HTTPS"         |
 | `.env`                  | no     | Port, Zabbix URL and token, router password, login        |
 | `routers.json`          | no     | Per-host overrides, keyed by Zabbix host name. Must exist; `{}` is fine |
 
@@ -164,8 +166,46 @@ The `down` matters: `up --build` alone can leave the old container running.
 The running version shows next to the title, in the page footer (with the git commit) and at
 `/version`. Compare it with `VERSION` in the repo to confirm an update took effect.
 
-Open `http://10.100.7.5:8090/`. If firewalld is on:
+Open `https://10.100.7.5:8090/` (HTTPS since 1.6.0; see "HTTPS" below). If firewalld is on:
 `firewall-cmd --add-port=8090/tcp --permanent && firewall-cmd --reload`.
 
 `BUILDAH_FORMAT=docker` keeps the Dockerfile `HEALTHCHECK` (the OCI format drops it).
 The container needs outbound HTTPS to the Zabbix server and to upgrade.mikrotik.com.
+
+## HTTPS
+
+Chrome and Edge warn about ("insecure download", "can't be downloaded securely") or block files
+downloaded over plain HTTP, so the dashboard serves HTTPS on its usual port. Plain
+`http://10.100.7.5:8090/` no longer answers; use `https://`.
+
+`deploy.sh` runs `make-cert.sh`, which on the first run creates:
+
+- `ca/fleet-ca.crt` + `ca/fleet-ca.key`: a private CA for this dashboard, valid 10 years. The key
+  never leaves podman and is not mounted into the container.
+- `certs/tls.crt` + `certs/tls.key`: the server certificate, signed by that CA, for the names in
+  `TLS_NAMES` (`.env`), or by default podman's IP addresses and host names. It is renewed by
+  `deploy.sh` 30 days before it expires or whenever `TLS_NAMES` changes.
+
+Both folders are git-ignored. Trust the CA once on each Windows PC, and the browser shows the
+dashboard as secure and downloads backups without a warning:
+
+1. Open `https://10.100.7.5:8090/ca.crt` (click through the one-time certificate warning), or
+   copy `/root/podman/mikrotik-fleet/ca/fleet-ca.crt` off podman.
+2. Double-click the file > **Install Certificate** > **Current User** (or Local Machine for
+   everyone on the PC) > **Place all certificates in the following store** > **Trusted Root
+   Certification Authorities** > Finish, and accept the prompt.
+3. Restart the browser.
+
+For many PCs, push it by GPO instead: Computer Configuration > Policies > Windows Settings >
+Security Settings > Public Key Policies > Trusted Root Certification Authorities > Import.
+Firefox uses Windows' store when `security.enterprise_roots.enabled` is true (the default on
+Windows).
+
+**Using your own CA instead** (e.g. Active Directory Certificate Services): put the server
+certificate with its chain (PEM) in `certs/tls.crt`, its unencrypted key in `certs/tls.key`, run
+`touch certs/.external`, then `./deploy.sh`. The script then leaves the certificate alone, and
+`/ca.crt` is not offered. The certificate must list the address you browse to (e.g.
+`IP:10.100.7.5`) under Subject Alternative Names.
+
+To go back to plain HTTP, remove `certs/tls.crt` and `certs/tls.key`, create `certs/.external`
+so they are not made again, and redeploy (backups will warn again).
