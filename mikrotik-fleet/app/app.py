@@ -9,6 +9,7 @@ import os
 import posixpath
 import re
 import secrets
+import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -482,6 +483,10 @@ def list_backups(host):
 
 
 BACKUP_WAIT = int(env("BACKUP_WAIT_SECONDS", "600"))  # how long a backup + export may take
+BACKUP_MIN_FREE_MB = float(env("BACKUP_MIN_FREE_MB", "2"))  # floor for one backup + export
+UPDATE_MIN_FREE_MB = float(env("UPDATE_MIN_FREE_MB", "20"))  # extra room for a RouterOS download
+LOCAL_MIN_FREE_MB = float(env("LOCAL_MIN_FREE_MB", "200"))  # keep this much free on podman
+MB = 1024 * 1024
 _busy = set()  # hosts with a backup being written: the background copy leaves them alone
 
 
@@ -501,6 +506,32 @@ def _wait_for_files(api, names, wait):
                        + (f" (missing: {', '.join(missing)})" if missing else ""))
 
 
+def _mb(n):
+    return f"{n / MB:.1f} MB"
+
+
+def check_space(row, api, for_update=False):
+    """Refuse to start when the router or podman is short of disk, instead of failing halfway.
+    A backup is estimated at 1.5x this router's last one (at least BACKUP_MIN_FREE_MB); an
+    update also needs UPDATE_MIN_FREE_MB on the router for the downloaded package."""
+    sets = list_backups(row["host"])
+    need = max(sets[0]["size"] * 1.5 if sets else 0, BACKUP_MIN_FREE_MB * MB)
+    on_router = need + (UPDATE_MIN_FREE_MB * MB if for_update else 0)
+    res = api.get("/system/resource") or {}
+    try:
+        free = int(res.get("free-hdd-space"))
+    except (TypeError, ValueError):
+        free = None  # unknown: let the router decide
+    if free is not None and free < on_router:
+        raise RuntimeError(f"not enough disk on the router: {_mb(free)} free of "
+                           f"{_mb(int(res.get('total-hdd-space') or 0))}, needs about {_mb(on_router)}"
+                           f"{' (backup + RouterOS download)' if for_update else ''}. "
+                           "Remove old files under Files on the router")
+    local = shutil.disk_usage(_host_dir(row["host"])).free
+    if local < need + LOCAL_MIN_FREE_MB * MB:
+        raise RuntimeError(f"not enough disk on podman for backups: {_mb(local)} free")
+
+
 def make_backup(row, reason):
     """Save a backup + export on the router and copy both here. Raises if anything fails.
 
@@ -509,6 +540,7 @@ def make_backup(row, reason):
     FireHOL lists) takes longer than that on a small CPU."""
     api = RouterOS(row["address"], load_overrides().get(row["host"], {}))
     name = f"fleet-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{reason}"
+    check_space(row, api, for_update=(reason == "pre-update"))
     _busy.add(row["host"])
     try:
         api.post("/execute", {"script": f"/system backup save name={name} {_backup_args()}; "

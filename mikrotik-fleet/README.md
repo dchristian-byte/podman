@@ -57,7 +57,9 @@ save flash space. On podman each file gets the router's name in front, for examp
 the latest backup with download links, and **all N** lists every kept set. `BACKUP_KEEP` (default
 20) sets how many are kept per device. Set `BACKUP_PASSWORD` to encrypt the `.backup` files; you
 then need that password to restore. A backup may take up to `BACKUP_WAIT_SECONDS` (default 600)
-on the router; routers with large address lists export slowly.
+on the router; routers with large address lists export slowly. Before starting, the dashboard checks
+free disk on the router (1.5x its last backup, plus `UPDATE_MIN_FREE_MB`, default 20, for an update's
+download) and on podman, and stops with a clear message if there is not enough.
 
 **Update** uses the router's own update channel (or switches it to the `channel` set for that
 router in `routers.json`), checks,
