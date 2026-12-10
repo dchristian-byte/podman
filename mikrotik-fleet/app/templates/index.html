@@ -261,9 +261,15 @@ const LABEL = {update: "back up, then install the latest RouterOS and reboot", f
 async function act(action, hosts) {
   if (!hosts.length) { msg("Select at least one device."); return; }
   if (!confirm(`This will ${LABEL[action]} on:\n\n${hosts.join("\n")}\n\nContinue?`)) return;
-  msg(`Sending ${action}…`);
-  const r = await fetch("api/action/" + action, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({hosts})});
-  msg(Object.entries(await r.json()).map(([k, v]) => `${k}: ${v}`).join(" | "));
+  msg(`Running ${action}: backup first, then the router's answer is checked. This can take a few minutes…`);
+  setTimeout(load, 1500);
+  try {
+    const r = await fetch("api/action/" + action, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({hosts})});
+    if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`);
+    msg(Object.entries(await r.json()).map(([k, v]) => `${k}: ${v}`).join(" | "));
+  } catch (e) {
+    msg(`${action} failed: ${e.message}`);
+  }
   load();
 }
 const one = (h, a) => act(a, [h]);
