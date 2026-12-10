@@ -295,6 +295,7 @@ def build_row(h, items, problems, ov):
         "update_available": bool(latest and os_version and newer(latest, os_version)),
         "firmware": firmware,
         "firmware_upgrade_available": bool(firmware and fw_target and newer(fw_target, firmware)),
+        "firmware_target": fw_target,
         "uptime": fmt_uptime(val("system.net.uptime") or val("system.hw.uptime")),
         "cpu": round(sum(cpu) / len(cpu)) if cpu else None,
         "mem": round(float(mem)) if mem else None,
