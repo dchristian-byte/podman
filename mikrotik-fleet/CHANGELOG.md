@@ -3,6 +3,15 @@
 Version numbers are in `VERSION`. Bump it in every change:
 third number for fixes, second for new features, first for big breaking changes.
 
+## 1.8.0
+- New: **read-only checks**. Pick a check (users, SSH keys, schedules, scripts, services, log),
+  select routers or leave none selected for all, and see the answers side by side. Things worth a
+  second look are marked, e.g. a full-rights user with no address limit, or a script that downloads
+  and imports a file.
+- Checks only read: fixed menus, GET requests only, nothing is stored. Script and schedule text is
+  never sent to the browser because it can hold passwords; a summary is shown instead.
+- No `.env` or router changes needed.
+
 ## 1.7.1
 - Fix: the 1.7.0 disk check refused Update on every router with 16 MB flash (hEX S), and could refuse
   Back up and Firmware too. These models keep files outside the `flash` directory in RAM, so

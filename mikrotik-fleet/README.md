@@ -43,6 +43,30 @@ Every action asks for confirmation first. Select several rows to act on all of t
   update once Zabbix shows the new version (firmware turns orange).
 - **Reboot**: `/system/reboot`.
 
+### Read-only checks
+
+Pick a check, select routers (none selected = all) and press **Run check**. The answers are lined
+up side by side, one column per router.
+
+| Check | Reads | Marked for a second look |
+|---|---|---|
+| Users | `/user` | full rights with no address limit |
+| SSH keys | `/user/ssh-keys` | |
+| Schedules | `/system/scheduler` | downloads and imports, plain HTTP, password in the text |
+| Scripts | `/system/script` | same as schedules |
+| Services | `/ip/service` | no address limit, unencrypted service enabled |
+| Log | `/log`, newest 100 lines | warnings and errors |
+
+Checks change nothing: the browser sends only the name of a check, and `app/checks.py` maps it to a
+fixed menu read with GET. Results are not stored. The text of scripts and schedules can hold
+passwords, so it stays on the server and only a summary is shown (what it does, which hosts it
+contacts). Names, comments and log lines are shown with anything like `password=...` blanked out;
+that is best effort, so still treat a log as private. The marks are hints from simple text matching,
+not a security audit.
+
+Tests (made-up data, no router needed), from this folder:
+`pip install -r app/requirements.txt && python -m unittest discover tests`
+
 ### Backups
 
 Every **Update** and **Firmware** (clicked or scheduled) first saves on the router a binary
