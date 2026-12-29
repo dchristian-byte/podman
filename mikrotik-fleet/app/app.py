@@ -21,6 +21,8 @@ import requests
 import urllib3
 from flask import Flask, Response, abort, jsonify, render_template, request, send_from_directory
 
+from checks import CHECKS, run_check
+
 env = os.environ.get
 
 # Zabbix
@@ -754,7 +756,8 @@ def schedule_job(row, action, date, tm):
 @require_auth
 def index():
     return render_template("index.html", refresh=REFRESH_SECONDS,
-                           version=APP_VERSION, commit=GIT_COMMIT, started=STARTED)
+                           version=APP_VERSION, commit=GIT_COMMIT, started=STARTED,
+                           checks=[(k, v[0]) for k, v in CHECKS.items()])
 
 
 @app.get("/api/status")
@@ -884,6 +887,29 @@ def api_backup():
             results[n] = msg
             _actions[n] = f"{_now()} {msg}"
     return jsonify(results)
+
+
+@app.post("/api/check/<name>")
+@require_auth
+def api_check(name):
+    """Read one thing from several routers (see checks.py). Changes nothing, stores nothing."""
+    if name not in CHECKS:
+        return jsonify(error="unknown check"), 400
+    names = (request.get_json(silent=True) or {}).get("hosts") or []
+    with _lock:
+        rows = {r["host"]: r for r in _rows}
+
+    def run(n):
+        row = rows.get(n)
+        if not row or not row["actions"]:
+            return n, {"error": "checks not available for this device", "entries": []}
+        return n, run_check(name, _router_for(row))
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        results = [dict(res, host=n) for n, res in ex.map(run, names)]
+    resp = jsonify(check=name, label=CHECKS[name][0], layout=CHECKS[name][1], results=results)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @app.get("/backups/<host>/<filename>")

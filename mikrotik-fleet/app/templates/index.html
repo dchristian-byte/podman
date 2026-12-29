@@ -51,9 +51,16 @@
   dialog { background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 1rem 1.2rem; min-width: 20rem; }
   dialog::backdrop { background: rgba(0,0,0,.45); }
   dialog label { display: block; margin: .6rem 0 .2rem; font-size: .84rem; }
-  dialog input, dialog select { font: inherit; padding: .3rem; background: var(--bg); color: var(--fg); border: 1px solid var(--btn-border); border-radius: 4px; }
+  dialog input, dialog select, .bar select { font: inherit; padding: .3rem; background: var(--bg); color: var(--fg); border: 1px solid var(--btn-border); border-radius: 4px; }
   .job { display: inline-block; margin-top: .25rem; font-size: .76rem; background: var(--head); border-radius: 4px; padding: .1rem .35rem; }
   .job button { padding: 0 .3rem; font-size: .72rem; margin-left: .25rem; }
+  #chk { width: min(96vw, 1500px); box-sizing: border-box; }
+  #chk-out { overflow: auto; max-height: 72vh; margin-top: .6rem; }
+  #chk-out th { position: sticky; top: 0; }
+  #chk-out table { overflow: visible; }
+  #chk-out td { min-width: 9rem; overflow-wrap: anywhere; }
+  .entry + .entry { margin-top: .5rem; border-top: 1px dashed var(--line); padding-top: .5rem; }
+  .entry.off { opacity: .6; }
   footer { margin-top: 1rem; color: var(--muted); font-size: .76rem; }
   #banner { display: none; background: var(--banner-bg); color: var(--banner-fg); padding: .5rem .8rem; border-radius: 6px; margin-bottom: 1rem; }
 </style>
@@ -96,6 +103,12 @@
   <span id="folder" class="muted"></span>
   <span id="msg" class="muted"></span>
 </div>
+<div class="bar">
+  <label for="check">Read-only check</label>
+  <select id="check">{% for key, label in checks %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select>
+  <button onclick="runCheck()">Run check</button>
+  <span class="muted">Runs on the selected routers, or on all of them if none is selected. Changes nothing.</span>
+</div>
 <table>
   <thead><tr>
     <th><input type="checkbox" onclick="toggleAll(this)"></th>
@@ -129,6 +142,13 @@
   <div class="muted" style="margin:.3rem 0 .6rem">.backup = full restore on this same device · .rsc = readable config export</div>
   <table id="bk-list"></table>
   <div style="margin-top:.8rem; text-align:right"><button onclick="document.getElementById('bk').close()">Close</button></div>
+</dialog>
+<dialog id="chk">
+  <div style="display:flex; justify-content:space-between; gap:1rem">
+    <b id="chk-title"></b><button onclick="document.getElementById('chk').close()">Close</button>
+  </div>
+  <div class="muted" id="chk-note"></div>
+  <div id="chk-out"></div>
 </dialog>
 <footer>mikrotik-fleet v{{ version }} · commit {{ commit }} · started {{ started }}</footer>
 <script>
@@ -304,6 +324,52 @@ async function cancelJob(host, id) {
   const res = await r.json();
   msg(res.error || Object.values(res)[0]);
   load();
+}
+
+// ---- Read-only checks: one question, several routers, answers side by side.
+const CHECK_NOTES = {
+  schedules: "Only a summary of each job is shown, because its text can hold passwords.",
+  scripts: "Only a summary of each script is shown, because its text can hold passwords.",
+  log: "Newest first, up to 100 lines per router. Times are each router's own.",
+  "log-important": "Newest first, up to 100 lines per router. Times are each router's own.",
+};
+function entryHtml(e, showKey) {
+  return `<div class="entry ${e.off ? "off" : ""}">${showKey ? `<div class="muted">${esc(e.key)}</div>` : ""}
+    ${e.off ? "<b>disabled</b><br>" : ""}${e.parts.map(esc).join("<br>")}
+    ${e.warn.map(w => `<div class="up">⚠ ${esc(w)}</div>`).join("")}</div>`;
+}
+function checkHtml(d) {
+  const res = d.results;
+  const head = first => `<thead><tr>${first}${res.map(r => `<th>${esc(r.host)}</th>`).join("")}</tr></thead>`;
+  const failed = r => `<span class="up">could not read</span><div class="muted">${esc(r.error)}</div>`;
+  if (d.layout === "list")
+    return `<table>${head("")}<tbody><tr>${res.map(r => `<td>${r.error ? failed(r)
+      : r.entries.map(e => entryHtml(e, true)).join("") || `<span class="muted">nothing found</span>`}</td>`).join("")}</tr></tbody></table>`;
+  const keys = [...new Set(res.flatMap(r => r.entries.map(e => e.key)))].sort((a, b) => a.localeCompare(b));
+  const rows = keys.map(k => `<tr><td><b>${esc(k)}</b></td>${res.map(r => `<td>${r.error ? `<span class="muted">?</span>`
+    : r.entries.filter(e => e.key === k).map(e => entryHtml(e, false)).join("") || `<span class="muted">–</span>`}</td>`).join("")}</tr>`);
+  if (res.some(r => r.error))
+    rows.unshift(`<tr><td></td>${res.map(r => `<td>${r.error ? failed(r) : ""}</td>`).join("")}</tr>`);
+  if (!keys.length && !res.every(r => r.error))
+    rows.push(`<tr><td colspan="${res.length + 1}" class="muted">nothing found on the routers that answered</td></tr>`);
+  return `<table>${head("<th>Name</th>")}<tbody>${rows.join("")}</tbody></table>`;
+}
+async function runCheck() {
+  const sel = document.getElementById("check"), name = sel.value;
+  let hosts = selected();
+  if (!hosts.length) hosts = current.filter(r => r.actions).map(r => r.host);
+  if (!hosts.length) { msg("No routers to check."); return; }
+  msg(`Reading ${sel.selectedOptions[0].text} from ${hosts.length} router(s)…`);
+  try {
+    const r = await fetch("api/check/" + name, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({hosts})});
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const d = await r.json();
+    document.getElementById("chk-title").textContent = d.label;
+    document.getElementById("chk-note").textContent = CHECK_NOTES[name] || "";
+    document.getElementById("chk-out").innerHTML = checkHtml(d);
+    document.getElementById("chk").showModal();
+    msg("");
+  } catch (e) { msg("Check failed: " + e.message); }
 }
 
 function tiles(rows) {
