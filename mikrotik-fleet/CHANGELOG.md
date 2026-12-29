@@ -3,6 +3,12 @@
 Version numbers are in `VERSION`. Bump it in every change:
 third number for fixes, second for new features, first for big breaking changes.
 
+## 1.7.1
+- Fix: the 1.7.0 disk check refused Update on every router with 16 MB flash (hEX S), and could refuse
+  Back up and Firmware too. These models keep files outside the `flash` directory in RAM, so
+  backups and the RouterOS download never use the flash the check was measuring. The dashboard
+  now checks free memory on routers that have a `flash` directory, and free disk on all others.
+
 ## 1.7.0
 - Disk check before every backup (manual, before update, before firmware): the router needs
   about 1.5x its last backup free (at least `BACKUP_MIN_FREE_MB`, default 2 MB), plus
