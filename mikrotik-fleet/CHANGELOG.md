@@ -3,6 +3,19 @@
 Version numbers are in `VERSION`. Bump it in every change:
 third number for fixes, second for new features, first for big breaking changes.
 
+## 1.9.0
+- New: `DASHBOARD_NO_LOGIN_FROM` in `.env` lists addresses or networks that can open the dashboard
+  without signing in. Everyone else still signs in. Empty by default, so nothing changes until it
+  is set. The page footer shows the address the dashboard sees you come from.
+
+## 1.8.1
+- Fix: the Users check could show an old last login. It relied on the router's `last-logged-in`,
+  which still showed the day before while the user was logged in with Winbox. It now shows the newest
+  of that value, the open sessions (`/user/active`) and the logins in the log, and lists who is
+  logged in now.
+- Fix: the dashboard's own logins filled "Log: logins, warnings, errors" and hid everyone else's.
+  They are left out there; "Log: everything" still has them.
+
 ## 1.8.0
 - New: **read-only checks**. Pick a check (users, SSH keys, schedules, scripts, services, log),
   select routers or leave none selected for all, and see the answers side by side. Things worth a

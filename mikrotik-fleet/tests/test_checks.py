@@ -17,9 +17,12 @@ BAD_SCRIPT = (f':local password "{SECRET}"\n/system backup save name=x password=
               f'/tool fetch url="ftp://bob:{SECRET}/x@files.example.com/b"')
 ANSWERS = {
     "/user": [
-        {"name": "admin", "group": "full", "address": "", "disabled": "false", "password": SECRET},
-        {"name": "old", "group": "full", "address": "", "disabled": "true"},
+        {"name": "admin", "group": "full", "address": "", "disabled": "false", "password": SECRET,
+         "last-logged-in": "2026-01-02 08:00:00"},
+        {"name": "old", "group": "full", "address": "", "disabled": "true",
+         "last-logged-in": "2025-05-05 05:05:05"},
         {"name": "fleet", "group": "fleet", "address": "192.0.2.5/32", "disabled": "false"}],
+    "/user/active": [{"name": "admin", "when": "2026-01-03 09:00:00", "via": "winbox", "address": "192.0.2.7"}],
     "/user/ssh-keys": [{"user": "admin", "key-type": "ed25519", "bits": "256", "info": "laptop"}],
     "/system/scheduler": [
         {"name": "lists", "interval": "3d", "on-event": BAD_SCRIPT, "disabled": "false"},
@@ -32,6 +35,8 @@ ANSWERS = {
         {"name": "telnet", "port": "23", "disabled": "true"},
         {"name": "ssh", "port": "22", "dynamic": "true", "remote": "192.0.2.9:5000"}],
     "/log?.proplist=time,topics,message": [
+        {"time": "2026-01-04 10:00:00", "topics": "system,info,account", "message": m} for m in (
+            "user fleet logged in from 192.0.2.5 via rest-api", "user bob logged in from 192.0.2.8 via ssh")] + [
         {"time": f"t{i}", "topics": "system,info", "message": f"line {i}"} for i in range(150)] + [
         {"time": "t150", "topics": "system,error,critical", "message": f'x password="{SECRET} y" z'},
         {"time": "t151", "topics": "script,info", "message": f"get ftp://bob:{SECRET}@h.example/x"}],
@@ -56,6 +61,8 @@ class Checks(unittest.TestCase):
             self.calls.append((method, url))
             if "192.0.2.99" in url:
                 raise fleet.requests.ConnectionError("no route")
+            if "192.0.2.50" in url and ("/log" in url or "/active" in url):
+                raise fleet.requests.ConnectionError("not here")
             return FakeResponse(ANSWERS[url.split("/rest", 1)[1]])
 
         p = mock.patch.object(fleet.requests, "request", fake)
@@ -63,6 +70,7 @@ class Checks(unittest.TestCase):
         self.addCleanup(p.stop)
         rows = [{"host": "r1", "address": "192.0.2.1", "actions": True},
                 {"host": "down", "address": "192.0.2.99", "actions": True},
+                {"host": "basic", "address": "192.0.2.50", "actions": True},
                 {"host": "switch", "address": "192.0.2.3", "actions": False}]
         p = mock.patch.object(fleet, "_rows", rows)
         p.start()
@@ -100,6 +108,16 @@ class Checks(unittest.TestCase):
         self.assertTrue(e["old"]["off"])
         self.assertFalse(e["old"]["warn"] or e["fleet"]["warn"])
 
+    def test_last_login_is_the_newest_known(self):
+        e = {x["key"]: x["parts"] for x in self.entries("users")}
+        self.assertIn("last login 2026-01-03 09:00:00", e["admin"])  # open session beats last-logged-in
+        self.assertIn("logged in now via winbox from 192.0.2.7", e["admin"])
+        self.assertIn("last login 2026-01-04 10:00:00", e["fleet"])  # only in the log
+        self.assertIn("last login 2025-05-05 05:05:05", e["old"])
+        basic = self.run_check("users", ["basic"]).get_json()["results"][0]
+        self.assertIsNone(basic["error"])
+        self.assertIn("last login 2026-01-02 08:00:00", basic["entries"][0]["parts"])
+
     def test_scripts_are_summarised(self):
         job, nightly = self.entries("schedules")
         self.assertEqual(len(job["warn"]), 3)
@@ -119,7 +137,9 @@ class Checks(unittest.TestCase):
     def test_logs(self):
         e = self.entries("log")
         self.assertEqual((len(e), e[0]["key"]), (100, "t151"))
-        self.assertEqual([x["key"] for x in self.entries("log-important")], ["t150"])
+        e = self.entries("log-important")  # without the dashboard's own logins
+        self.assertEqual([x["key"] for x in e], ["t150", "2026-01-04 10:00:00"])
+        self.assertIn("user bob", e[1]["parts"][0])
 
 
 if __name__ == "__main__":

@@ -50,7 +50,7 @@ up side by side, one column per router.
 
 | Check | Reads | Marked for a second look |
 |---|---|---|
-| Users | `/user` | full rights with no address limit |
+| Users | `/user`, `/user/active`, logins in `/log` | full rights with no address limit |
 | SSH keys | `/user/ssh-keys` | |
 | Schedules | `/system/scheduler` | downloads and imports, plain HTTP, password in the text |
 | Scripts | `/system/script` | same as schedules |
@@ -60,7 +60,8 @@ up side by side, one column per router.
 Checks change nothing: the browser sends only the name of a check, and `app/checks.py` maps it to a
 fixed menu read with GET. Results are not stored. The text of scripts and schedules can hold
 passwords, so it stays on the server and only a summary is shown (what it does, which hosts it
-contacts). Names, comments and log lines are shown with anything like `password=...` blanked out;
+contacts). The last login is the newest of the router's own value (which can lag), its open sessions
+and its log. Names, comments and log lines are shown with anything like `password=...` blanked out;
 that is best effort, so still treat a log as private. The marks are hints from simple text matching,
 not a security audit.
 
@@ -150,6 +151,21 @@ few minutes behind an action.
 Keys per host, all optional: `host` (address for the buttons), `port`, `user`, `password`,
 `verify_tls`, `channel` (stable / long-term / testing; default is the router's own channel, and Update switches the router to it), `actions: false` (disable buttons),
 `hide: true` (leave off the dashboard). Read on every refresh, so no restart needed.
+
+## Sign-in
+
+Everyone signs in with `DASHBOARD_USER` / `DASHBOARD_PASSWORD` from `.env`, except visitors from
+the addresses in `DASHBOARD_NO_LOGIN_FROM` (comma-separated addresses and networks, empty by
+default). To change it, edit `.env` and run `./deploy.sh`.
+
+- An address listed there gives full use of the dashboard: reboot and update buttons, and the
+  backups, which contain passwords. In a whole network that includes every device on it, such as
+  phones, cameras and guests, so list single PCs (with fixed addresses) where you can.
+- The page footer shows the address the dashboard sees. Check it from a PC outside the list as
+  well: if both show the same address, something in between replaces addresses (NAT or a proxy),
+  and that address must not be in the list.
+- Do not list the address of a router, VPN gateway or reverse proxy that others come through.
+- Entries that are not valid, or wider than /8, are ignored and named in `podman logs mikrotik-fleet`.
 
 ## Zabbix API token
 

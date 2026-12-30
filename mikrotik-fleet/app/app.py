@@ -4,6 +4,7 @@ Status (RouterOS version, firmware, model, CPU, RAM, temperature, ping, problems
 Zabbix API. The latest RouterOS version comes from MikroTik's public upgrade feed.
 Update / firmware / reboot buttons talk to each router directly over the RouterOS REST API.
 """
+import ipaddress
 import json
 import os
 import posixpath
@@ -60,6 +61,23 @@ REFRESH_SECONDS = int(env("REFRESH_SECONDS", "60"))
 DASHBOARD_USER = env("DASHBOARD_USER", "")
 DASHBOARD_PASSWORD = env("DASHBOARD_PASSWORD", "")
 
+
+def parse_nets(text):
+    """Comma-separated addresses and networks. Anything unclear is left out, so sign-in stays on."""
+    nets = []
+    for item in filter(None, (x.strip() for x in text.split(","))):
+        try:
+            net = ipaddress.ip_network(item)
+            if net.prefixlen < 8:
+                raise ValueError("covers too much")
+            nets.append(net)
+        except ValueError as e:
+            print(f"DASHBOARD_NO_LOGIN_FROM: ignored {item!r}: {e}", flush=True)
+    return nets
+
+
+NO_LOGIN_FROM = parse_nets(env("DASHBOARD_NO_LOGIN_FROM", ""))
+
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 app = Flask(__name__)
@@ -78,10 +96,20 @@ def _now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def no_login_needed():
+    """True if the visitor's address is in DASHBOARD_NO_LOGIN_FROM. Uses the address of the
+    connection itself, never a header such as X-Forwarded-For, which a visitor can make up."""
+    try:
+        ip = ipaddress.ip_address(request.remote_addr or "")
+    except ValueError:
+        return False
+    return any(ip in net for net in NO_LOGIN_FROM)
+
+
 def require_auth(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
-        if DASHBOARD_USER and DASHBOARD_PASSWORD:
+        if DASHBOARD_USER and DASHBOARD_PASSWORD and not no_login_needed():
             a = request.authorization
             if not (
                 a is not None
@@ -757,6 +785,7 @@ def schedule_job(row, action, date, tm):
 def index():
     return render_template("index.html", refresh=REFRESH_SECONDS,
                            version=APP_VERSION, commit=GIT_COMMIT, started=STARTED,
+                           visitor=request.remote_addr, no_login=no_login_needed(),
                            checks=[(k, v[0]) for k, v in CHECKS.items()])
 
 

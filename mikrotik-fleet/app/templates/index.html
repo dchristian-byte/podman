@@ -150,7 +150,7 @@
   <div class="muted" id="chk-note"></div>
   <div id="chk-out"></div>
 </dialog>
-<footer>mikrotik-fleet v{{ version }} · commit {{ commit }} · started {{ started }}</footer>
+<footer>mikrotik-fleet v{{ version }} · commit {{ commit }} · started {{ started }} · your address {{ visitor }}{% if no_login %} (no sign-in needed){% endif %}</footer>
 <script>
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const msg = t => document.getElementById("msg").textContent = t;
@@ -331,7 +331,7 @@ const CHECK_NOTES = {
   schedules: "Only a summary of each job is shown, because its text can hold passwords.",
   scripts: "Only a summary of each script is shown, because its text can hold passwords.",
   log: "Newest first, up to 100 lines per router. Times are each router's own.",
-  "log-important": "Newest first, up to 100 lines per router. Times are each router's own.",
+  "log-important": "Newest first, up to 100 lines per router, without this dashboard's own logins. Times are each router's own.",
 };
 function entryHtml(e, showKey) {
   return `<div class="entry ${e.off ? "off" : ""}">${showKey ? `<div class="muted">${esc(e.key)}</div>` : ""}
