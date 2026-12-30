@@ -50,7 +50,7 @@ up side by side, one column per router.
 
 | Check | Reads | Marked for a second look |
 |---|---|---|
-| Users | `/user` | full rights with no address limit |
+| Users | `/user`, `/user/active`, logins in `/log` | full rights with no address limit |
 | SSH keys | `/user/ssh-keys` | |
 | Schedules | `/system/scheduler` | downloads and imports, plain HTTP, password in the text |
 | Scripts | `/system/script` | same as schedules |
@@ -60,7 +60,8 @@ up side by side, one column per router.
 Checks change nothing: the browser sends only the name of a check, and `app/checks.py` maps it to a
 fixed menu read with GET. Results are not stored. The text of scripts and schedules can hold
 passwords, so it stays on the server and only a summary is shown (what it does, which hosts it
-contacts). Names, comments and log lines are shown with anything like `password=...` blanked out;
+contacts). The last login is the newest of the router's own value (which can lag), its open sessions
+and its log. Names, comments and log lines are shown with anything like `password=...` blanked out;
 that is best effort, so still treat a log as private. The marks are hints from simple text matching,
 not a security audit.
 

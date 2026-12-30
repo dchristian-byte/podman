@@ -83,15 +83,52 @@ def summarize(source):
 
 
 # ---------------------------------------------------------------- one reader per check
+_TIME = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
+_LOGGED = re.compile(r"user (.+) logged (in|out) (?:from (\S+) )?via (\S+)")
+
+
+def _optional(api, path):
+    """A second source that may be missing: the check still works without it."""
+    try:
+        return api.get(path) or []
+    except Exception:
+        return []
+
+
+def _logins(api):
+    """({user: newest login time}, {user: [open sessions]}).
+
+    A router's own last-logged-in lags: on 7.25.3 it still showed the day before while the user was
+    logged in with Winbox. So the open sessions and the log are read as well."""
+    newest, active = {}, {}
+
+    def seen(user, when):
+        if _TIME.fullmatch(when or ""):
+            newest[user] = max(newest.get(user, ""), when)
+
+    for s in _optional(api, "/user/active"):
+        user = s.get("name")
+        seen(user, s.get("when"))
+        src = f" from {s['address']}" if s.get("address") else ""
+        active.setdefault(user, []).append(f"logged in now via {s.get('via')}{src}")
+    for e in _optional(api, "/log?.proplist=time,topics,message"):
+        m = _LOGGED.fullmatch(e.get("message") or "")
+        if m and m.group(2) == "in":
+            seen(m.group(1), e.get("time"))
+    return newest, active
+
+
 def read_users(api):
     out = []
+    newest, active = _logins(api)
     for u in api.get("/user") or []:
         off, src = _yes(u.get("disabled")), u.get("address")
+        last = max(u.get("last-logged-in") or "", newest.get(u.get("name"), ""))
         out.append(_entry(
             u.get("name"),
             [f"group {u.get('group')}", f"from {src}" if src else "from any address",
-             f"last login {u['last-logged-in']}" if u.get("last-logged-in") else "no login recorded",
-             u.get("comment")],
+             f"last login {last}" if last else "no login recorded",
+             *sorted(set(active.get(u.get("name"), []))), u.get("comment")],
             ["full rights from any address"] if u.get("group") == "full" and not src and not off else [],
             off))
     return out
@@ -163,9 +200,9 @@ def _log_entry(e):
     return _entry(e.get("time"), [e.get("message")], [", ".join(sorted(bad))] if bad else [])
 
 
-def _read_log(api, keep=lambda topics: True):
+def _read_log(api, keep=lambda e, topics: True):
     rows = [e for e in api.get("/log?.proplist=time,topics,message") or []
-            if keep(set((e.get("topics") or "").split(",")))]
+            if keep(e, set((e.get("topics") or "").split(",")))]
     return [_log_entry(e) for e in reversed(rows[-LOG_LINES:])]
 
 
@@ -174,7 +211,13 @@ def read_log(api):
 
 
 def read_log_important(api):
-    return _read_log(api, lambda t: bool(t & {"error", "critical", "warning", "account"}))
+    """Without the dashboard's own logins: one every few minutes would push out all the others."""
+    def keep(e, topics):
+        m = _LOGGED.fullmatch(e.get("message") or "")
+        if m and m.group(1) == api.auth[0]:
+            return False
+        return bool(topics & {"error", "critical", "warning", "account"})
+    return _read_log(api, keep)
 
 
 # name -> (label, layout, reader). "compare" lines routers up by name, "list" shows them as lists.
