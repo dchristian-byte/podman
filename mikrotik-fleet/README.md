@@ -152,6 +152,21 @@ Keys per host, all optional: `host` (address for the buttons), `port`, `user`, `
 `verify_tls`, `channel` (stable / long-term / testing; default is the router's own channel, and Update switches the router to it), `actions: false` (disable buttons),
 `hide: true` (leave off the dashboard). Read on every refresh, so no restart needed.
 
+## Sign-in
+
+Everyone signs in with `DASHBOARD_USER` / `DASHBOARD_PASSWORD` from `.env`, except visitors from
+the addresses in `DASHBOARD_NO_LOGIN_FROM` (comma-separated addresses and networks, empty by
+default). To change it, edit `.env` and run `./deploy.sh`.
+
+- An address listed there gives full use of the dashboard: reboot and update buttons, and the
+  backups, which contain passwords. In a whole network that includes every device on it, such as
+  phones, cameras and guests, so list single PCs (with fixed addresses) where you can.
+- The page footer shows the address the dashboard sees. Check it from a PC outside the list as
+  well: if both show the same address, something in between replaces addresses (NAT or a proxy),
+  and that address must not be in the list.
+- Do not list the address of a router, VPN gateway or reverse proxy that others come through.
+- Entries that are not valid, or wider than /8, are ignored and named in `podman logs mikrotik-fleet`.
+
 ## Zabbix API token
 
 1. Zabbix: **Users > User groups**: create `fleet-dashboard` with **Read** permission on the host

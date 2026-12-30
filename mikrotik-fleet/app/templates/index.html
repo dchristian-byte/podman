@@ -150,7 +150,7 @@
   <div class="muted" id="chk-note"></div>
   <div id="chk-out"></div>
 </dialog>
-<footer>mikrotik-fleet v{{ version }} · commit {{ commit }} · started {{ started }}</footer>
+<footer>mikrotik-fleet v{{ version }} · commit {{ commit }} · started {{ started }} · your address {{ visitor }}{% if no_login %} (no sign-in needed){% endif %}</footer>
 <script>
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const msg = t => document.getElementById("msg").textContent = t;
