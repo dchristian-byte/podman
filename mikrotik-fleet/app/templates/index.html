@@ -331,7 +331,7 @@ const CHECK_NOTES = {
   schedules: "Only a summary of each job is shown, because its text can hold passwords.",
   scripts: "Only a summary of each script is shown, because its text can hold passwords.",
   log: "Newest first, up to 100 lines per router. Times are each router's own.",
-  "log-important": "Newest first, up to 100 lines per router. Times are each router's own.",
+  "log-important": "Newest first, up to 100 lines per router, without this dashboard's own logins. Times are each router's own.",
 };
 function entryHtml(e, showKey) {
   return `<div class="entry ${e.off ? "off" : ""}">${showKey ? `<div class="muted">${esc(e.key)}</div>` : ""}
